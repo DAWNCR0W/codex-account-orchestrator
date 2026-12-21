@@ -1,118 +1,91 @@
-import fs from "fs";
-import os from "os";
-import path from "path";
-import { execSync } from "child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { writeFileAtomic } from "../local_files";
 
 const SHIM_MARKER = "# CAO GATEWAY SHIM";
-const REAL_CODEX_PATH_FILE = "real_codex_path";
+const SHIM_HEADER = "#!/usr/bin/env bash\n" + SHIM_MARKER + "\n";
 
 export interface ShimResult {
   shimPath: string;
   realCodexPath: string;
   inPath: boolean;
+  rollback: () => void;
+}
+
+function getShimPath(): string {
+  return path.join(os.homedir(), ".local", "bin", "codex");
+}
+
+function isShim(file: string): boolean {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile()) return false;
+  const fd = fs.openSync(file, "r");
+  try {
+    const header = Buffer.alloc(SHIM_HEADER.length);
+    fs.readSync(fd, header);
+    return header.toString() === SHIM_HEADER;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function shellLiteral(value: string): string {
+  return "'" + value.replace(/'/g, "'\\''") + "'";
 }
 
 export function enableGatewayShim(baseUrl: string): ShimResult {
-  const realCodexPath = resolveCodexPath();
-  const shimDir = resolveShimDir();
-  const shimPath = path.join(shimDir, "codex");
-
-  if (!fs.existsSync(shimDir)) {
-    fs.mkdirSync(shimDir, { recursive: true });
+  const shimPath = getShimPath();
+  const existing = fs.lstatSync(shimPath, { throwIfNoEntry: false });
+  if (existing && !isShim(shimPath)) {
+    throw new Error("Refusing to replace an existing executable or link at " + shimPath);
   }
-
+  const previous = existing ? fs.readFileSync(shimPath) : undefined;
+  const directories = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean)
+    .map((entry) => path.resolve(entry));
+  const realCodexPath = resolveCodexPath(directories);
   const script = [
-    "#!/usr/bin/env bash",
-    SHIM_MARKER,
-    `REAL_CODEX=\"${realCodexPath}\"`,
-    `export OPENAI_BASE_URL=\"${baseUrl}\"`,
-    "exec \"$REAL_CODEX\" \"$@\"",
+    SHIM_HEADER.trimEnd(),
+    "REAL_CODEX=" + shellLiteral(realCodexPath),
+    "export OPENAI_BASE_URL=" + shellLiteral(baseUrl),
+    'exec "$REAL_CODEX" "$@"',
     ""
   ].join("\n");
 
-  fs.writeFileSync(shimPath, script, { encoding: "utf8", mode: 0o755 });
-
-  const dataDir = path.join(os.homedir(), ".codex-account-orchestrator");
-  if (!fs.existsSync(dataDir)) {
-    fs.mkdirSync(dataDir, { recursive: true });
-  }
-  fs.writeFileSync(path.join(dataDir, REAL_CODEX_PATH_FILE), realCodexPath, "utf8");
-
+  writeFileAtomic(shimPath, script, 0o755);
   return {
     shimPath,
     realCodexPath,
-    inPath: isDirInPath(shimDir)
+    inPath: directories.indexOf(path.dirname(shimPath)) >= 0 &&
+      directories.indexOf(path.dirname(shimPath)) < directories.indexOf(path.dirname(realCodexPath)),
+    rollback: () => {
+      if (previous) {
+        writeFileAtomic(shimPath, previous, 0o755);
+      } else {
+        disableGatewayShim();
+      }
+    }
   };
 }
 
 export function disableGatewayShim(): boolean {
-  const shimDir = resolveShimDir();
-  const shimPath = path.join(shimDir, "codex");
-
-  if (!fs.existsSync(shimPath)) {
-    return false;
-  }
-
-  const contents = fs.readFileSync(shimPath, "utf8");
-  if (!contents.includes(SHIM_MARKER)) {
-    return false;
-  }
-
-  fs.rmSync(shimPath, { force: true });
+  const shimPath = getShimPath();
+  if (!isShim(shimPath)) return false;
+  fs.unlinkSync(shimPath);
   return true;
 }
 
-function resolveCodexPath(): string {
-  const shimPath = path.join(resolveShimDir(), "codex");
-  const candidates: string[] = [];
-  const whichOutput = tryExec("which -a codex");
-
-  if (whichOutput) {
-    candidates.push(
-      ...whichOutput
-        .split("\n")
-        .map((line) => line.trim())
-        .filter(Boolean)
-    );
-  }
-
-  if (candidates.length === 0) {
-    const fallback = tryExec("command -v codex");
-    if (fallback) {
-      candidates.push(fallback.trim());
+function resolveCodexPath(directories: string[]): string {
+  for (const directory of directories) {
+    const candidate = path.join(directory, "codex");
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      const target = fs.realpathSync(candidate);
+      if (fs.statSync(target).isFile() && !isShim(target)) return candidate;
+    } catch {
+      // A PATH entry can be missing, unreadable or a dangling symlink.
     }
   }
-
-  for (const line of candidates) {
-    if (line.includes("aliased to")) {
-      continue;
-    }
-    if (line === shimPath) {
-      continue;
-    }
-    if (fs.existsSync(line)) {
-      return line;
-    }
-  }
-
-  throw new Error(
-    "codex binary not found in PATH (or only the CAO shim is present). Disable the shim first."
-  );
-}
-
-function resolveShimDir(): string {
-  return path.join(os.homedir(), ".local", "bin");
-}
-
-function isDirInPath(dir: string): boolean {
-  const envPath = process.env.PATH ?? "";
-  return envPath.split(":").includes(dir);
-}
-
-function tryExec(command: string): string | undefined {
-  try {
-    return execSync(command, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  } catch {
-    return undefined;
-  }
+  throw new Error("No executable codex binary found on PATH outside the CAO shim.");
 }

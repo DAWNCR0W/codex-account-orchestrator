@@ -140,15 +140,19 @@ export function registerGatewayCommands(program: Command): void {
     .action((options: { baseUrl?: string }) => {
       const baseDir = getBaseDir(program.opts().dataDir);
       const baseUrl = options.baseUrl ?? gatewayClientUrl(resolveGatewayConfig(loadGatewayConfig(baseDir)));
-      disableGatewayConfig();
-      enableGatewayConfig({ baseUrl });
       const result = enableGatewayShim(baseUrl);
+      try {
+        enableGatewayConfig({ baseUrl });
+      } catch (error) {
+        result.rollback();
+        throw error;
+      }
       process.stdout.write(`Codex config updated: ${getCodexConfigPath()}\n`);
       process.stdout.write(`Codex shim installed: ${result.shimPath}\n`);
       process.stdout.write(`Real codex: ${result.realCodexPath}\n`);
       if (!result.inPath) {
         process.stdout.write(
-          `Warning: ${path.dirname(result.shimPath)} is not in PATH. Update PATH to use the shim.\n`
+          `Warning: ${path.dirname(result.shimPath)} must come before the Codex binary on PATH.\n`
         );
       }
     });
@@ -157,9 +161,9 @@ export function registerGatewayCommands(program: Command): void {
     .command("disable")
     .description("Remove the codex shim and restore config backup if present")
     .action(() => {
+      const restored = disableGatewayConfig();
       const removed = disableGatewayShim();
-      disableGatewayConfig();
-      process.stdout.write(`Codex config restored: ${getCodexConfigPath()}\n`);
+      if (restored) process.stdout.write(`Codex config restored: ${getCodexConfigPath()}\n`);
       process.stdout.write(removed ? "Codex shim removed.\n" : "No codex shim found.\n");
     });
 }

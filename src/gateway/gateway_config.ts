@@ -11,6 +11,7 @@ export interface GatewayConfig {
   cooldownSeconds: number;
   maxRetryPasses: number;
   requestTimeoutMs: number;
+  maxRequestBytes: number;
   upstreamMaxRetries: number;
   upstreamRetryBaseMs: number;
   upstreamRetryMaxMs: number;
@@ -26,6 +27,7 @@ const DEFAULT_CONFIG: GatewayConfig = {
   cooldownSeconds: 900,
   maxRetryPasses: 1,
   requestTimeoutMs: 120_000,
+  maxRequestBytes: 64 * 1024 * 1024,
   upstreamMaxRetries: 2,
   upstreamRetryBaseMs: 200,
   upstreamRetryMaxMs: 2_000,
@@ -117,6 +119,7 @@ function sanitizeGatewayConfig(config: GatewayConfig): GatewayConfig {
     cooldownSeconds: safeCooldown,
     maxRetryPasses: safeMaxPasses,
     requestTimeoutMs: safeTimeout,
+    maxRequestBytes: clampInt(config.maxRequestBytes, DEFAULT_CONFIG.maxRequestBytes, 1),
     upstreamMaxRetries: safeUpstreamRetries,
     upstreamRetryBaseMs: safeRetryBase,
     upstreamRetryMaxMs: safeRetryMax,

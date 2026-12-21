@@ -1,10 +1,10 @@
-import fs from "fs";
 import { IncomingMessage, ServerResponse } from "http";
 import { URL } from "url";
 
 import { AccountPool, AccountState } from "./account_pool";
 import { GatewayConfig } from "./gateway_config";
-import { TokenPair, deriveTokenDetails, parseJwtSessionId } from "./token_utils";
+import { connectionHeaders, readBody, streamResponse } from "./http_transport";
+import { TokenPair, deriveTokenDetails } from "./token_utils";
 
 const TOKEN_REFRESH_BUFFER_SECONDS = 90;
 
@@ -24,11 +24,11 @@ export class OpenAiGateway {
       return;
     }
 
-    const url = new URL(req.url, `http://${req.headers.host ?? "localhost"}`);
+    const url = new URL(req.url, "http://localhost");
     const clientAbort = new AbortController();
     const abortHandler = () => clientAbort.abort();
     req.once("aborted", abortHandler);
-    res.once("close", abortHandler);
+    res.once("close", () => { if (!res.writableFinished) abortHandler(); });
 
     if (req.method === "GET" && url.pathname === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
@@ -36,8 +36,16 @@ export class OpenAiGateway {
       return;
     }
 
-    const body = await readBody(req);
-    logRequestDebug(req, body);
+    const body = await readBody(req, this.config.maxRequestBytes);
+    if (!body) {
+      req.resume();
+      res.writeHead(413, { "content-type": "application/json", connection: "close" });
+      res.end(JSON.stringify({ error: "request_too_large" }));
+      return;
+    }
+    if (process.env.CAO_DEBUG_HEADERS === "1") {
+      process.stdout.write(`Gateway: request body length: ${body.length} bytes\n`);
+    }
     const sessionKey = resolveSessionKey(req);
 
     if (clientAbort.signal.aborted || req.aborted) {
@@ -61,18 +69,25 @@ export class OpenAiGateway {
       }
 
       process.stdout.write(
-        `Gateway: ${req.method ?? "REQ"} ${url.pathname} -> ${selected.name}\n`
+        `Gateway: ${req.method ?? "REQ"} -> ${selected.name}\n`
       );
 
       const response = await this.forwardRequest(selected, req, body, clientAbort.signal);
 
       if (response.aborted || clientAbort.signal.aborted) {
+        await response.response?.body?.cancel();
         return;
       }
 
       if (response.ok) {
-        this.pool.markSuccess(selected);
-        await streamResponse(res, response.response!);
+        await streamResponse(res, response.response!, clientAbort.signal);
+        if (res.writableFinished && !clientAbort.signal.aborted) this.pool.markSuccess(selected);
+        return;
+      }
+
+      if (!this.config.overrideAuth) {
+        // A client-supplied authorization failure does not belong to any local account.
+        await writeErrorResponse(res, response.status, response.bodyText);
         return;
       }
 
@@ -88,8 +103,7 @@ export class OpenAiGateway {
         excluded.add(selected.name);
         this.pool.markAuthFailure(selected, "auth_failed");
         this.pool.clearAssignment(sessionKey);
-        const detail = response.bodyText ? truncate(response.bodyText, 200) : "unknown";
-        process.stdout.write(`Gateway: auth failure on ${selected.name} (${detail})\n`);
+        process.stdout.write(`Gateway: auth failure on ${selected.name}\n`);
         continue;
       }
 
@@ -151,19 +165,8 @@ export class OpenAiGateway {
       };
     }
 
-    const attempt = async (token?: string): Promise<ForwardResult> => {
-      const headers = buildForwardHeaders(req, account, token, this.config);
-      return this.fetchWithRetry(targetUrl, req.method, headers, body, abortSignal);
-    };
-
-    let response = await attempt(accessToken);
-
-    if (response.authFailure && this.config.overrideAuth && account.tokens.idToken) {
-      process.stdout.write(`Gateway: access token rejected for ${account.name}, trying id_token\n`);
-      response = await attempt(account.tokens.idToken);
-    }
-
-    return response;
+    const headers = buildForwardHeaders(req, account, accessToken, this.config);
+    return this.fetchWithRetry(targetUrl, req.method, headers, body, abortSignal);
   }
 
   private async fetchOnce(
@@ -173,7 +176,11 @@ export class OpenAiGateway {
     body: Buffer,
     externalSignal?: AbortSignal
   ): Promise<ForwardResult> {
-    logUpstreamDebug(method ?? "REQ", targetUrl, headers);
+    if (process.env.CAO_DEBUG_HEADERS === "1") {
+      const names: string[] = [];
+      headers.forEach((_value, name) => names.push(name));
+      process.stdout.write("Gateway: upstream header names: " + names.join(", ") + "\n");
+    }
 
     const controller = new AbortController();
     const onAbort = () => controller.abort();
@@ -190,23 +197,28 @@ export class OpenAiGateway {
       const response = await fetch(targetUrl, {
         method,
         headers,
-        body: body.length > 0 ? (body as unknown as BodyInit) : undefined,
-        signal: controller.signal
+        body: body.length > 0 ? body : undefined,
+        signal: controller.signal,
+        redirect: "manual"
       });
 
-      clearTimeout(timeout);
-      if (externalSignal) {
-        externalSignal.removeEventListener("abort", onAbort);
+      if (response.status >= 300 && response.status < 400 && response.status !== 304) {
+        await response.body?.cancel();
+        return {
+          ok: false, status: 502, authFailure: false, quota: false,
+          retryable: false, bodyText: "upstream_redirect"
+        };
       }
 
       if (response.status === 401 || response.status === 403) {
+        await response.body?.cancel();
         return {
           ok: false,
           status: response.status,
           authFailure: true,
           quota: false,
           retryable: false,
-          bodyText: await safeReadText(response)
+          bodyText: "upstream_auth_failed"
         };
       }
 
@@ -231,7 +243,7 @@ export class OpenAiGateway {
           authFailure: false,
           quota: false,
           retryable,
-          bodyText: errorBody?.rawText ?? (await safeReadText(response))
+          bodyText: errorBody?.rawText
         };
       }
 
@@ -242,12 +254,8 @@ export class OpenAiGateway {
         quota: false,
         authFailure: false
       };
-    } catch (error) {
-      clearTimeout(timeout);
-      if (externalSignal) {
-        externalSignal.removeEventListener("abort", onAbort);
-      }
-      if (error instanceof Error && error.name === "AbortError") {
+    } catch {
+      if (controller.signal.aborted) {
         if (externalSignal?.aborted) {
           return {
             ok: false,
@@ -274,8 +282,11 @@ export class OpenAiGateway {
         authFailure: false,
         quota: false,
         retryable: true,
-        bodyText: error instanceof Error ? error.message : "gateway_fetch_error"
+        bodyText: "gateway_fetch_error"
       };
+    } finally {
+      clearTimeout(timeout);
+      externalSignal?.removeEventListener("abort", onAbort);
     }
   }
 
@@ -365,6 +376,8 @@ export class OpenAiGateway {
   private async refreshToken(account: AccountState): Promise<TokenPair> {
     const response = await fetch("https://auth.openai.com/oauth/token", {
       method: "POST",
+      signal: AbortSignal.timeout(this.config.requestTimeoutMs),
+      redirect: "error",
       headers: {
         "content-type": "application/x-www-form-urlencoded"
       },
@@ -376,8 +389,8 @@ export class OpenAiGateway {
     });
 
     if (!response.ok) {
-      const errorText = await safeReadText(response);
-      throw new Error(`token_refresh_failed: ${errorText}`);
+      await response.body?.cancel();
+      throw new Error("token_refresh_failed");
     }
 
     const payload = (await response.json()) as {
@@ -435,6 +448,7 @@ function buildForwardHeaders(
   config: GatewayConfig
 ): Headers {
   const headers = new Headers();
+  const skip = connectionHeaders(req.headers.connection);
 
   for (const [key, value] of Object.entries(req.headers)) {
     if (!value) {
@@ -443,7 +457,7 @@ function buildForwardHeaders(
 
     const lowerKey = key.toLowerCase();
 
-    if (lowerKey === "host") {
+    if (lowerKey === "host" || skip.has(lowerKey)) {
       continue;
     }
 
@@ -466,6 +480,7 @@ function buildForwardHeaders(
     }
   }
 
+  headers.set("accept-encoding", "identity");
   if (config.overrideAuth && accessToken) {
     headers.set("authorization", `Bearer ${accessToken}`);
   }
@@ -503,121 +518,6 @@ function applyAccountHeaders(headers: Headers, account: AccountState): void {
   }
 }
 
-function logRequestDebug(req: IncomingMessage, body: Buffer): void {
-  if (process.env.CAO_DEBUG_HEADERS !== "1") {
-    return;
-  }
-
-  const headerLines: string[] = [];
-
-  for (const [key, value] of Object.entries(req.headers)) {
-    if (!value) {
-      continue;
-    }
-
-    if (!shouldLogHeader(key)) {
-      continue;
-    }
-
-    const rawValue = Array.isArray(value) ? value.join(",") : value;
-    headerLines.push(`${key}: ${redactHeaderValue(key, rawValue)}`);
-  }
-
-  if (headerLines.length > 0) {
-    process.stdout.write(`Gateway debug headers:\n${headerLines.join("\n")}\n`);
-  }
-
-  const authHeader = req.headers.authorization;
-  if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
-    const token = authHeader.slice("Bearer ".length);
-    const sessionId = parseJwtSessionId(token);
-    if (sessionId) {
-      process.stdout.write(`Gateway debug incoming session_id: ${sessionId}\n`);
-    }
-  }
-
-  if (process.env.CAO_DEBUG_BODY === "1") {
-    const snippet = formatBodySnippet(body);
-    process.stdout.write(`Gateway debug body (${body.length} bytes): ${snippet}\n`);
-  } else {
-    process.stdout.write(`Gateway debug body length: ${body.length} bytes\n`);
-  }
-
-  if (process.env.CAO_CAPTURE_BODY === "1") {
-    const capturePath = process.env.CAO_CAPTURE_BODY_PATH ?? "/tmp/cao-last-body.json";
-    try {
-      fs.writeFileSync(capturePath, body);
-      process.stdout.write(`Gateway debug body saved: ${capturePath}\n`);
-    } catch (error) {
-      process.stdout.write(
-        `Gateway debug body save failed: ${error instanceof Error ? error.message : "unknown"}\n`
-      );
-    }
-  }
-}
-
-function logUpstreamDebug(method: string, url: URL, headers: Headers): void {
-  if (process.env.CAO_DEBUG_HEADERS !== "1") {
-    return;
-  }
-
-  const headerLines: string[] = [];
-  headers.forEach((value, key) => {
-    if (!shouldLogHeader(key)) {
-      return;
-    }
-    headerLines.push(`${key}: ${redactHeaderValue(key, value)}`);
-  });
-
-  process.stdout.write(`Gateway debug upstream ${method} ${url.toString()}\n`);
-  if (headerLines.length > 0) {
-    process.stdout.write(`${headerLines.join("\n")}\n`);
-  }
-}
-
-function shouldLogHeader(key: string): boolean {
-  const lower = key.toLowerCase();
-  return (
-    lower.includes("openai") ||
-    lower.includes("authorization") ||
-    lower.includes("session") ||
-    lower === "user-agent" ||
-    lower === "content-type"
-  );
-}
-
-function redactHeaderValue(key: string, value: string): string {
-  const lower = key.toLowerCase();
-
-  if (lower.includes("authorization") || lower.includes("token")) {
-    return redactValue(value);
-  }
-
-  if (lower.includes("cookie")) {
-    return "<redacted>";
-  }
-
-  if (lower.includes("session")) {
-    return redactValue(value);
-  }
-
-  return value;
-}
-
-function redactValue(value: string): string {
-  if (value.length <= 12) {
-    return "<redacted>";
-  }
-
-  return `${value.slice(0, 6)}…${value.slice(-4)}`;
-}
-
-function formatBodySnippet(body: Buffer): string {
-  const text = body.toString("utf8");
-  const sanitized = text.replace(/[^\x09\x0A\x0D\x20-\x7E]/g, "?");
-  return truncate(sanitized, 400);
-}
-
 function shouldForceQuota(accountName: string): boolean {
   const forced = process.env.CAO_FORCE_QUOTA_ACCOUNTS;
   if (!forced) {
@@ -631,86 +531,21 @@ function shouldForceQuota(accountName: string): boolean {
     .includes(accountName);
 }
 
-async function readBody(req: IncomingMessage): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-
-  try {
-    for await (const chunk of req) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    }
-  } catch (error) {
-    if (req.aborted) {
-      return Buffer.alloc(0);
-    }
-    throw error;
-  }
-
-  return Buffer.concat(chunks);
-}
-
-async function streamResponse(res: ServerResponse, upstream: Response): Promise<void> {
-  const headers: Record<string, string> = {};
-  upstream.headers.forEach((value, key) => {
-    headers[key] = value;
-  });
-
-  if (res.headersSent || res.writableEnded || res.destroyed) {
-    return;
-  }
-
-  res.writeHead(upstream.status, headers);
-
-  if (!upstream.body) {
-    res.end();
-    return;
-  }
-
-  const reader = upstream.body.getReader();
-
-  while (true) {
-    if (res.destroyed || res.writableEnded) {
-      await reader.cancel();
-      break;
-    }
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    if (value) {
-      if (res.destroyed || res.writableEnded) {
-        await reader.cancel();
-        break;
-      }
-      res.write(Buffer.from(value));
-    }
-  }
-
-  if (!res.writableEnded && !res.destroyed) {
-    res.end();
-  }
-}
-
-async function safeReadText(response: Response): Promise<string> {
-  try {
-    return await response.text();
-  } catch {
-    return "";
-  }
-}
-
 async function writeErrorResponse(res: ServerResponse, status: number, bodyText?: string): Promise<void> {
   if (res.headersSent || res.writableEnded || res.destroyed) {
     return;
   }
   res.writeHead(status, { "content-type": "application/json" });
-  res.end(bodyText ?? "{}");
-}
-
-function truncate(value: string, maxLength: number): string {
-  if (value.length <= maxLength) {
-    return value;
+  if (!bodyText) {
+    res.end("{}");
+    return;
   }
-  return `${value.slice(0, maxLength)}...`;
+  try {
+    JSON.parse(bodyText);
+    res.end(bodyText);
+  } catch {
+    res.end(JSON.stringify({ error: bodyText }));
+  }
 }
 
 function buildTargetUrl(baseUrl: string, requestPath: string): URL {
@@ -741,7 +576,7 @@ async function tryReadErrorBody(
     return undefined;
   }
 
-  const rawText = await safeReadText(response);
+  const rawText = await response.text();
 
   try {
     const parsed = JSON.parse(rawText) as {

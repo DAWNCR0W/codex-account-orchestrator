@@ -9,6 +9,8 @@ import { loadRegistry } from "../registry_store";
 import { getAccountOrder } from "../account_manager";
 import { TokenPair, deriveTokenDetails, isTokenFresh } from "./token_utils";
 
+const MAX_ASSIGNMENTS = 4096;
+
 export interface AccountState {
   name: string;
   accountDir: string;
@@ -70,6 +72,10 @@ export class AccountPool {
   }
 
   assignAccount(sessionKey: string, accountName: string): void {
+    if (this.sessionAssignments.size >= MAX_ASSIGNMENTS && !this.sessionAssignments.has(sessionKey)) {
+      const oldest = this.sessionAssignments.keys().next().value;
+      if (oldest !== undefined) this.sessionAssignments.delete(oldest);
+    }
     this.sessionAssignments.set(sessionKey, accountName);
   }
 
@@ -140,6 +146,9 @@ export class AccountPool {
 
   markSuccess(account: AccountState): void {
     const successAtMs = Date.now();
+    // A concurrent request may have recorded a cooldown while this stream was open.
+    if (account.cooldownUntilMs > successAtMs) return;
+    account.cooldownUntilMs = 0;
     account.consecutiveFailures = 0;
     account.lastError = undefined;
 

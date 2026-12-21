@@ -7,7 +7,7 @@
     "outDir": "dist",
     "declaration": true,
     "strict": true,
-    "lib": ["ES2022", "DOM"],
+    "lib": ["ES2022"],
     "esModuleInterop": true,
     "noEmitOnError": true,
     "resolveJsonModule": true,

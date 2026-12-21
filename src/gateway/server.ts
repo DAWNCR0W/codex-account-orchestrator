@@ -10,14 +10,13 @@ export function startGatewayServer(pool: AccountPool, config: GatewayConfig): ht
   const server = http.createServer(async (req, res) => {
     try {
       await gateway.handleRequest(req, res);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "gateway_error";
-      if (res.headersSent || res.writableEnded) {
+    } catch {
+      if (res.headersSent || res.writableEnded || res.destroyed) {
         res.destroy();
         return;
       }
-      res.writeHead(500, { "content-type": "text/plain" });
-      res.end(message);
+      res.writeHead(500, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "gateway_error" }));
     }
   });
 

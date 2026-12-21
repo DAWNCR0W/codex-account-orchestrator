@@ -15,6 +15,7 @@ function readLaunchctlEnv(name: string): string | undefined {
   try {
     const value = execFileSync("launchctl", ["getenv", name], {
       encoding: "utf8",
+      timeout: 3000,
       stdio: ["ignore", "pipe", "ignore"]
     }).trim();
     return value.length > 0 ? value : "";
@@ -25,12 +26,14 @@ function readLaunchctlEnv(name: string): string | undefined {
 
 function setLaunchctlEnv(name: string, value: string): void {
   execFileSync("launchctl", ["setenv", name, value], {
+    timeout: 3000,
     stdio: ["ignore", "ignore", "ignore"]
   });
 }
 
 function unsetLaunchctlEnv(name: string): void {
   execFileSync("launchctl", ["unsetenv", name], {
+    timeout: 3000,
     stdio: ["ignore", "ignore", "ignore"]
   });
 }
@@ -52,6 +55,8 @@ export function applyLaunchctlEnv(name: string, value: string): LaunchctlEnvResu
   }
 
   const restore = (): void => {
+    // Leave a later change by the user or another process alone.
+    if (readLaunchctlEnv(name) !== value) return;
     if (previous.value === undefined) {
       try {
         unsetLaunchctlEnv(name);

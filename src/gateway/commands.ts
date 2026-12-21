@@ -45,6 +45,7 @@ export function registerGatewayCommands(program: Command): void {
     .option("--cooldown-seconds <seconds>", "Cooldown for quota-hit accounts", nonNegative)
     .option("--max-retry-passes <count>", "Max retry passes per request", nonNegative)
     .option("--timeout-ms <ms>", "Request timeout in milliseconds", integerInRange(1000, 2_147_483_647))
+    .option("--max-request-bytes <bytes>", "Body size limit (default 64 MiB)", integerInRange(1, 2_147_483_647))
     .option("--upstream-retries <count>", "Retries for upstream 5xx/network errors", nonNegative)
     .option("--upstream-retry-base-ms <ms>", "Base delay for upstream retries", nonNegative)
     .option("--upstream-retry-max-ms <ms>", "Max delay for upstream retries", nonNegative)

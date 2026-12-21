@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-21
+
+See the [v2.1.0 release notes](https://github.com/DAWNCR0W/codex-account-orchestrator/blob/v2.1.0/docs/releases/v2.1.0.md).
+
+### Added
+
+- `cao usage` compares live Codex usage percentages, window durations and UTC reset times across registered accounts.
+- `cao usage --select` lets you choose a default account interactively after checking usage. Press Enter to keep the current choice.
+- `--account`, `--json`, `--timeout-ms` and `--codex` support targeted checks and scripting. Partial reports retain successful rows and exit with code 2. The dashboard excludes account IDs, credentials, raw errors and local paths.
+
 ## [2.0.0] - 2026-12-21
 
 See the [release notes and upgrade guidance](https://github.com/DAWNCR0W/codex-account-orchestrator/blob/v2.0.0/docs/releases/v2.0.0.md).

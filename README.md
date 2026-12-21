@@ -17,6 +17,7 @@ CAO focuses on long-running Codex sessions, resilience, and visibility.
 
 - Automatic fallback on quota exhaustion
 - Gateway mode for seamless account switching without session drops
+- Live usage comparisons with reset times and manual account selection
 - Health checks and compact status summaries
 - Shareable Markdown or JSON reports
 - Per-account isolation with separate `CODEX_HOME` directories
@@ -70,6 +71,8 @@ cao run -- exec "summarize README"
 | `cao current` | Show current default account |
 | `cao list` | List accounts (quick) |
 | `cao remove <name> --keep-files` | Unregister an account and retain its directory |
+| `cao usage [--account <name>] [--json]` | Compare live usage windows and UTC reset times |
+| `cao usage --select` | Review usage and manually choose a default account |
 | `cao status` | Status dashboard (TTY) or compact summary |
 | `cao status --full` | Full verbose status |
 | `cao status --compact` | One-line summaries |
@@ -80,6 +83,34 @@ cao run -- exec "summarize README"
 | `cao --version` | Print the installed version |
 
 Without `--keep-files`, `cao remove` deletes the account directory, including its Codex history and configuration. CAO refuses to write through a linked account directory or a name with different capitalization on a case-insensitive volume. If two older entries refer to the same directory, use `cao remove <alias> --keep-files` to drop the extra entry without deleting the shared files.
+
+## Compare live usage
+
+Run `cao usage` to compare the Codex usage windows for your registered ChatGPT accounts. Each percentage measures the share of that window already used. A short window and a weekly window have separate denominators and reset times. Do not add their percentages together.
+
+```text
+Account  Window   Used  Usage       Resets (UTC)
+* work   5h        25%  ##--------  2027-01-15 08:00:00
+         7d        42%  ####------  2027-01-19 08:00:00
+  lab    5h         0%  ----------  2027-01-15 10:00:00
+  spare  -           -  -           not-signed-in
+* Default account
+```
+
+```sh
+cao usage
+cao usage --account work --json
+cao usage --select
+cao usage --codex /path/to/codex --timeout-ms 20000
+```
+
+`--select` prompts for a name or number after the comparison. Press Enter to cancel. This updates the CAO default for subsequent commands only. To run a CLI task on exactly one account, use `cao run --account work --no-fallback`. Selection does not change an existing conversation or a running gateway.
+
+The command starts the installed Codex app server separately for each account and calls [account/rateLimits/read](https://learn.chatgpt.com/docs/app-server). It requires network access, a Codex version with this RPC and a file-backed ChatGPT sign-in. Codex may refresh its own login. CAO starts no model turn. Existing `cao status` and `cao doctor` commands remain local.
+
+- `--json` returns an array in registry order. A successful row has `name`, `isDefault`, `status: "ok"` and `windows`. Each window contains `kind`, `usedPercent`, `windowDurationMins` and `resetsAt` (Unix seconds). Unknown durations and reset times are null.
+- A failed row has a status of `not-signed-in`, `invalid-profile`, `codex-unavailable`, `timeout` or `unavailable`. Missing windows are never filled with a zero. Check the account login, the Codex executable and network access. The timeout applies to each account separately and defaults to 15 seconds.
+- Exit codes are `0` for a complete report, `2` for incomplete data or damaged registry metadata, and `1` for invalid arguments or selection. The output includes local account names. Review names before sharing a report.
 
 ## Observability
 

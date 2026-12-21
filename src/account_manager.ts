@@ -4,7 +4,7 @@ import path from "path";
 import { deleteAccountStatus, updateAccountStatus } from "./account_status_store";
 import { DEFAULT_CONFIG_TOML } from "./constants";
 import { withMetadataLock } from "./metadata_lock";
-import { getAccountDir, getRegistryPath } from "./paths";
+import { assertAccountPath, getAccountDir, getRegistryPath } from "./paths";
 import { loadRegistry, Registry, saveRegistry } from "./registry_store";
 
 export function validateAccountName(name: string): string {
@@ -22,7 +22,8 @@ export function validateAccountName(name: string): string {
 }
 
 export function ensureAccountDir(baseDir: string, accountName: string): string {
-  const accountDir = getAccountDir(baseDir, accountName);
+  const accountDir = getAccountDir(baseDir, validateAccountName(accountName));
+  assertAccountPath(accountDir);
 
   if (!fs.existsSync(accountDir)) {
     fs.mkdirSync(accountDir, { recursive: true, mode: 0o700 });
@@ -77,6 +78,22 @@ export function setDefaultAccount(baseDir: string, accountName: string): Registr
   });
 }
 
+function assertRemovableDirectory(baseDir: string, name: string, accounts: string[]): void {
+  const directory = getAccountDir(baseDir, name);
+  assertAccountPath(directory);
+  if (!fs.existsSync(directory)) return;
+
+  // Older registries may have multiple names for one case-insensitive directory.
+  const actual = fs.realpathSync.native(directory);
+  for (const other of accounts) {
+    if (other === name || other.toLowerCase() !== name.toLowerCase()) continue;
+    const candidate = getAccountDir(baseDir, other);
+    if (fs.existsSync(candidate) && fs.realpathSync.native(candidate) === actual) {
+      throw new Error("Account directory is shared with " + other + ". Use --keep-files to remove only the entry.");
+    }
+  }
+}
+
 export function removeAccount(
   baseDir: string,
   accountName: string,
@@ -91,6 +108,7 @@ export function removeAccount(
       throw new Error(`Account not found: ${normalizedName}`);
     }
 
+    if (removeFiles) assertRemovableDirectory(baseDir, normalizedName, registry.accounts);
     registry.accounts.splice(index, 1);
 
     if (registry.default_account === normalizedName) {
@@ -99,13 +117,7 @@ export function removeAccount(
 
     saveRegistry(baseDir, registry);
 
-    if (removeFiles) {
-      const accountDir = getAccountDir(baseDir, normalizedName);
-
-      if (fs.existsSync(accountDir)) {
-        fs.rmSync(accountDir, { recursive: true, force: true });
-      }
-    }
+    if (removeFiles) fs.rmSync(getAccountDir(baseDir, normalizedName), { recursive: true, force: true });
 
     deleteAccountStatus(baseDir, normalizedName);
 

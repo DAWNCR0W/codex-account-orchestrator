@@ -24,7 +24,7 @@ import { inspectAccounts, type AccountInspection } from "./account_inspector";
 import { updateAccountStatus } from "./account_status_store";
 import { isCodexLoggedIn, runCodexLogin } from "./codex_auth";
 import { AUTH_FILE_NAME } from "./constants";
-import { getAccountDir, getBaseDir } from "./paths";
+import { assertAccountPath, getAccountDir, getBaseDir } from "./paths";
 import { loadRegistry } from "./registry_store";
 import { runCodexOnce } from "./process_runner";
 
@@ -222,6 +222,7 @@ importCommand
       }
 
       const accountDir = getAccountDir(baseDir, normalizedName);
+      assertAccountPath(accountDir);
       const authPath = getAuthFilePath(accountDir);
 
       if (fs.existsSync(authPath) && !options.overwrite) {

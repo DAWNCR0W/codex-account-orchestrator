@@ -4,7 +4,7 @@ import path from "path";
 import { type AccountFile, isAccountFile } from "../account_file";
 import { loadAccountStatusRegistry, updateAccountStatus } from "../account_status_store";
 import { writeJsonFile } from "../local_files";
-import { getAccountDir } from "../paths";
+import { assertAccountPath, getAccountDir, isAccountPathUsable } from "../paths";
 import { loadRegistry } from "../registry_store";
 import { getAccountOrder } from "../account_manager";
 import { TokenPair, deriveTokenDetails, isTokenFresh } from "./token_utils";
@@ -38,6 +38,7 @@ export class AccountPool {
 
     for (const name of orderedAccounts) {
       const accountDir = getAccountDir(baseDir, name);
+      if (!isAccountPathUsable(accountDir)) continue;
       const tokens = loadTokens(accountDir);
 
       if (!tokens) {
@@ -210,6 +211,7 @@ function loadTokens(accountDir: string): TokenPair | undefined {
 }
 
 function persistTokens(accountDir: string, tokens: TokenPair): void {
+  assertAccountPath(accountDir);
   const authPath = path.join(accountDir, "auth.json");
   const data: AccountFile = {
     OPENAI_API_KEY: null,

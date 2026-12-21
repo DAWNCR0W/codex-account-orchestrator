@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import os from "os";
 import path from "path";
 
@@ -14,6 +15,20 @@ export function getBaseDir(dataDir?: string): string {
 
 export function getAccountDir(baseDir: string, accountName: string): string {
   return path.join(baseDir, accountName);
+}
+
+/** A missing directory can be created. An existing one must belong to this exact name. */
+export function isAccountPathUsable(directory: string): boolean {
+  const entry = fs.lstatSync(directory, { throwIfNoEntry: false });
+  if (!entry) return true;
+  // The native resolver returns the actual spelling on case-insensitive macOS volumes.
+  return entry.isDirectory() && path.basename(fs.realpathSync.native(directory)) === path.basename(directory);
+}
+
+export function assertAccountPath(directory: string): void {
+  if (!isAccountPathUsable(directory)) {
+    throw new Error("Expected a real account directory with matching capitalization at " + directory);
+  }
 }
 
 export function getRegistryPath(baseDir: string): string {

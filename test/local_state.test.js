@@ -121,3 +121,54 @@ test('a failed local update cannot overwrite a file or recreate a removed accoun
   assert.throws(() => pool.updateTokens(account, account.tokens));
   assert.equal(fs.existsSync(file), false);
 });
+
+test('case variants cannot share or remove one directory on case-insensitive volumes', (t) => {
+  const dir = tempDir(t);
+  addAccount(dir, 'alpha');
+  const original = path.join(dir, 'alpha', 'config.toml');
+  const alternate = path.join(dir, 'ALPHA');
+  const contents = fs.readFileSync(original, 'utf8');
+  if (!fs.existsSync(alternate)) {
+    addAccount(dir, 'ALPHA');
+    removeAccount(dir, 'ALPHA', true);
+  } else {
+    assert.throws(() => addAccount(dir, 'ALPHA'), /capitalization/);
+    assert.deepEqual(loadRegistry(dir).accounts, ['alpha']);
+    fs.writeFileSync(path.join(dir, 'registry.json'), JSON.stringify({
+      accounts: ['alpha', 'ALPHA'], default_account: 'alpha'
+    }));
+    assert.throws(() => removeAccount(dir, 'alpha', true), /--keep-files/);
+    assert.throws(() => removeAccount(dir, 'ALPHA', true), /capitalization/);
+    assert.deepEqual(loadRegistry(dir).accounts, ['alpha', 'ALPHA']);
+    removeAccount(dir, 'ALPHA', false);
+  }
+  assert.deepEqual(loadRegistry(dir).accounts, ['alpha']);
+  assert.equal(fs.readFileSync(original, 'utf8'), contents);
+});
+
+test('linked account directories cannot redirect writes or destructive removals',
+  { skip: process.platform === 'win32' }, (t) => {
+    const dir = tempDir(t);
+    const target = tempDir(t);
+    const source = tempDir(t);
+    const link = path.join(dir, 'alias');
+    fs.symlinkSync(target, link, 'dir');
+    const snapshot = JSON.stringify({ tokens: { access_token: 'fixture' } });
+    fs.writeFileSync(path.join(source, 'alias.json'), snapshot);
+    for (const args of [['add', 'alias', '--no-login'], ['import', 'codex-auth', '--source', source]]) {
+      const result = runCli(dir, args);
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /real account directory/);
+      assert.deepEqual(fs.readdirSync(target), []);
+      assert.deepEqual(loadRegistry(dir).accounts, []);
+    }
+
+    fs.writeFileSync(path.join(target, 'auth.json'), snapshot);
+    fs.writeFileSync(path.join(dir, 'registry.json'), JSON.stringify({ accounts: ['alias'] }));
+    assert.equal(JSON.parse(runCli(dir, ['status', '--json']).stdout)[0].loggedIn, false);
+    assert.throws(() => removeAccount(dir, 'alias', true), /real account directory/);
+    assert.deepEqual(loadRegistry(dir).accounts, ['alias']);
+    removeAccount(dir, 'alias', false);
+    assert.equal(fs.readlinkSync(link), target);
+    assert.equal(fs.readFileSync(path.join(target, 'auth.json'), 'utf8'), snapshot);
+  });

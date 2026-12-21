@@ -2,7 +2,7 @@ import path from "path";
 
 import { readAccountFile } from "./account_file";
 import { loadAccountStatusRegistry, type AccountStatus } from "./account_status_store";
-import { getAccountDir } from "./paths";
+import { getAccountDir, isAccountPathUsable } from "./paths";
 import { AUTH_FILE_NAME } from "./constants";
 import { loadRegistry } from "./registry_store";
 import { deriveTokenDetails, type TokenDetails } from "./gateway/token_utils";
@@ -56,7 +56,7 @@ export function inspectAccounts(baseDir: string, onInvalid?: (name: string) => v
   for (const name of registry.accounts) {
     const accountDir = getAccountDir(baseDir, name);
     const authFilePath = path.join(accountDir, AUTH_FILE_NAME);
-    const authInspection = loadAuthInspection(accountDir);
+    const authInspection = isAccountPathUsable(accountDir) ? loadAuthInspection(accountDir) : { loggedIn: false };
     const status = statuses[name];
 
     inspections.push({

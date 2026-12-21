@@ -1,4 +1,5 @@
 import { spawn } from "child_process";
+import { constants } from "node:os";
 
 import { OutputCapture } from "./output_capture";
 import { isQuotaError } from "./quota_detector";
@@ -15,7 +16,8 @@ export async function runCodexOnce(
   captureOutput: boolean,
   envOverrides: Record<string, string | undefined> = {}
 ): Promise<RunResult> {
-  const capture = new OutputCapture();
+  const stdout = new OutputCapture();
+  const stderr = new OutputCapture();
   const env = {
     ...process.env,
     CODEX_HOME: accountDir,
@@ -28,34 +30,28 @@ export async function runCodexOnce(
   });
 
   if (captureOutput && child.stdout) {
-    child.stdout.on("data", (chunk) => {
-      process.stdout.write(chunk);
-      capture.addChunk(chunk);
-    });
+    child.stdout.on("data", (chunk) => stdout.addChunk(chunk));
+    child.stdout.pipe(process.stdout, { end: false });
   }
 
   if (captureOutput && child.stderr) {
-    child.stderr.on("data", (chunk) => {
-      process.stderr.write(chunk);
-      capture.addChunk(chunk);
-    });
+    child.stderr.on("data", (chunk) => stderr.addChunk(chunk));
+    child.stderr.pipe(process.stderr, { end: false });
   }
 
-  const exitCode = await new Promise<number>((resolve) => {
-    child.on("close", (code) => {
-      resolve(code ?? 1);
+  return new Promise<RunResult>((resolve) => {
+    child.once("close", (code, signal) => {
+      const exitCode = code ?? (signal ? 128 + constants.signals[signal] : 1);
+      resolve({
+        exitCode,
+        quotaError: captureOutput && exitCode !== 0 && !signal &&
+          (isQuotaError(stderr.getText()) || isQuotaError(stdout.getText()))
+      });
     });
 
     child.on("error", (error) => {
       process.stderr.write(`Failed to start codex: ${error.message}\n`);
-      resolve(1);
+      resolve({ exitCode: 1, quotaError: false });
     });
   });
-
-  const outputText = captureOutput ? capture.getText() : "";
-
-  return {
-    exitCode,
-    quotaError: captureOutput ? isQuotaError(outputText) : false
-  };
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
-import { Command } from "commander";
+import { Command, InvalidArgumentError } from "commander";
+import { integerInRange } from "./cli_values";
 import { registerStatusCommands } from "./status_command";
 import { formatTimestampWithRelative } from "./status_output";
 import fs from "fs";
@@ -53,8 +54,8 @@ interface RunOptions {
   fallback: boolean;
   gateway: boolean;
   gatewayUrl: string;
-  maxPasses: string;
-  retryDelay: string;
+  maxPasses: number;
+  retryDelay: number;
 }
 
 interface GatewayStartOptions {
@@ -115,7 +116,8 @@ program
 
     if (exitCode !== 0) {
       process.stderr.write("OAuth login failed.\n");
-      process.exit(exitCode);
+      process.exitCode = exitCode;
+      return;
     }
 
     const authPath = getAuthFilePath(accountDir);
@@ -205,7 +207,7 @@ importCommand
 
     if (!fs.existsSync(sourceDir)) {
       process.stderr.write(`Source directory not found: ${sourceDir}\n`);
-      process.exit(1);
+      process.exitCode = 1;
       return;
     }
 
@@ -380,7 +382,7 @@ gateway
 
     if (pool.getAccounts().length === 0) {
       process.stderr.write("No accounts with auth.json were found. Run `cao add` first.\n");
-      process.exit(1);
+      process.exitCode = 1;
       return;
     }
 
@@ -496,22 +498,21 @@ program
   .option("--gateway", "Route Codex traffic through the local gateway")
   .option("--gateway-url <url>", "Gateway base URL", "http://127.0.0.1:4319")
   .option("--no-fallback", "Disable automatic fallback")
-  .option("--max-passes <count>", "Retry passes when all accounts hit quota", "2")
-  .option("--retry-delay <seconds>", "Delay between retry passes in seconds", "0")
+  .option("--max-passes <count>", "Retry passes when all accounts hit quota", integerInRange(1), 2)
+  .option("--retry-delay <seconds>", "Delay between retry passes in seconds", parseDelay, 0)
   .description("Run codex with OAuth fallback across accounts")
-  .allowUnknownOption(true)
-  .allowExcessArguments(true)
-  .action(async (options: RunOptions) => {
+  .argument("[args...]", "Codex arguments (use -- before flags)")
+  .action(async (args: string[], options: RunOptions) => {
     const baseDir = getBaseDir(program.opts().dataDir);
     ensureBaseDir(baseDir);
 
     const registry = loadRegistry(baseDir);
     const orderedAccounts = getAccountOrder(registry);
-    const codexArgs = normalizeCodexArgs(getCodexArgs(process.argv), options.codex);
+    const codexArgs = normalizeCodexArgs(args, options.codex);
 
     if (orderedAccounts.length === 0) {
       process.stderr.write("No accounts registered. Use `cao add <name>` first.\n");
-      process.exit(1);
+      process.exitCode = 1;
       return;
     }
 
@@ -519,7 +520,7 @@ program
 
     if (resolvedAccounts.length === 0) {
       process.stderr.write("No matching accounts found.\n");
-      process.exit(1);
+      process.exitCode = 1;
       return;
     }
 
@@ -544,16 +545,6 @@ function resolveAccounts(ordered: string[], requested?: string): string[] {
   }
 
   return [];
-}
-
-function getCodexArgs(argv: string[]): string[] {
-  const separatorIndex = argv.indexOf("--");
-
-  if (separatorIndex === -1) {
-    return [];
-  }
-
-  return argv.slice(separatorIndex + 1);
 }
 
 function normalizeCodexArgs(args: string[], codexBin: string): string[] {
@@ -720,8 +711,8 @@ async function runWithFallback(
   const codexBin = options.codex;
   const gatewayUrl = options.gateway ? options.gatewayUrl : undefined;
   const fallbackEnabled = options.fallback && !options.gateway;
-  const maxPasses = normalizeMaxPasses(options.maxPasses);
-  const retryDelayMs = normalizeDelay(options.retryDelay);
+  const maxPasses = options.maxPasses;
+  const retryDelayMs = options.retryDelay;
 
   if (options.gateway && gatewayUrl) {
     process.stderr.write(`Gateway routing enabled: ${gatewayUrl}\n`);
@@ -731,7 +722,6 @@ async function runWithFallback(
   }
 
   for (let passIndex = 0; passIndex < maxPasses; passIndex += 1) {
-    let quotaFailures = 0;
     let lastExitCode = 1;
 
     for (let index = 0; index < accounts.length; index += 1) {
@@ -765,11 +755,10 @@ async function runWithFallback(
           cooldownUntilMs: undefined,
           lastError: undefined
         }));
-        process.exit(0);
         return;
       }
 
-      if (!fallbackEnabled) {
+      if (!fallbackEnabled || !result.quotaError) {
         updateAccountStatus(baseDir, name, (previous) => ({
           ...previous,
           lastAttemptAtMs: attemptAtMs,
@@ -777,23 +766,10 @@ async function runWithFallback(
           cooldownUntilMs: undefined,
           lastError: `exit_code_${result.exitCode}`
         }));
-        process.exit(result.exitCode);
+        process.exitCode = result.exitCode;
         return;
       }
 
-      if (!result.quotaError) {
-        updateAccountStatus(baseDir, name, (previous) => ({
-          ...previous,
-          lastAttemptAtMs: attemptAtMs,
-          consecutiveFailures: (previous.consecutiveFailures ?? 0) + 1,
-          cooldownUntilMs: undefined,
-          lastError: `exit_code_${result.exitCode}`
-        }));
-        process.exit(result.exitCode);
-        return;
-      }
-
-      quotaFailures += 1;
       const quotaAtMs = Date.now();
       const cooldownUntilMs = retryDelayMs > 0 ? quotaAtMs + retryDelayMs : undefined;
 
@@ -812,47 +788,24 @@ async function runWithFallback(
       }
     }
 
-    if (!fallbackEnabled) {
-      process.exit(lastExitCode);
-      return;
-    }
-
-    if (quotaFailures === accounts.length) {
-      if (passIndex < maxPasses - 1) {
-        process.stderr.write("All accounts hit quota. Rechecking...\n");
-
-        if (retryDelayMs > 0) {
-          await delay(retryDelayMs);
-        }
-
-        continue;
-      }
-
+    if (passIndex === maxPasses - 1) {
       process.stderr.write("All accounts exhausted due to quota.\n");
-      process.exit(lastExitCode);
+      process.exitCode = lastExitCode;
       return;
+    }
+    process.stderr.write("All accounts hit quota. Rechecking...\n");
+    if (retryDelayMs > 0) {
+      await delay(retryDelayMs);
     }
   }
 }
 
-function normalizeMaxPasses(value: string): number {
-  const parsed = Number.parseInt(value, 10);
-
-  if (Number.isNaN(parsed) || parsed < 1) {
-    return 1;
+function parseDelay(seconds: string): number {
+  const ms = Number(seconds) * 1000;
+  if (!/^(?:\d+\.?\d*|\.\d+)$/.test(seconds) || !Number.isFinite(ms) || ms > 2_147_483_647) {
+    throw new InvalidArgumentError("Expected a non-negative delay of at most 2147483.647 seconds.");
   }
-
-  return parsed;
-}
-
-function normalizeDelay(value: string): number {
-  const parsed = Number.parseFloat(value);
-
-  if (Number.isNaN(parsed) || parsed <= 0) {
-    return 0;
-  }
-
-  return Math.floor(parsed * 1000);
+  return Math.floor(ms);
 }
 
 function delay(ms: number): Promise<void> {

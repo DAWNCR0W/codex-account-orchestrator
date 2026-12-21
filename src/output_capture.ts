@@ -1,27 +1,19 @@
-import { MAX_CAPTURED_LINES } from "./constants";
+import { StringDecoder } from "node:string_decoder";
+import { MAX_CAPTURED_CHARS, MAX_CAPTURED_LINES } from "./constants";
 
 export class OutputCapture {
-  private readonly lines: string[] = [];
-  private partial = "";
+  private readonly decoder = new StringDecoder("utf8");
+  private tail = "";
 
   addChunk(chunk: Buffer | string): void {
-    const text = chunk instanceof Buffer ? chunk.toString("utf8") : chunk;
-    const combined = this.partial + text;
-    const parts = combined.split(/\r?\n/);
-
-    this.partial = parts.pop() ?? "";
-
-    for (const line of parts) {
-      this.lines.push(line);
-    }
-
-    if (this.lines.length > MAX_CAPTURED_LINES) {
-      this.lines.splice(0, this.lines.length - MAX_CAPTURED_LINES);
-    }
+    const text = typeof chunk === "string" ? chunk : this.decoder.write(chunk);
+    // Line limits alone cannot bound a long, unterminated line.
+    this.tail = (this.tail + text).slice(-MAX_CAPTURED_CHARS);
   }
 
   getText(): string {
-    const allLines = this.partial.length > 0 ? [...this.lines, this.partial] : this.lines;
-    return allLines.join("\n");
+    const lines = this.tail.split(/\r?\n/);
+    if (lines.at(-1) === "") lines.pop();
+    return lines.slice(-MAX_CAPTURED_LINES).join("\n");
   }
 }

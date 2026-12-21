@@ -9,13 +9,16 @@ export const DEFAULT_CONFIG_TOML = [
   ""
 ].join("\n");
 
+// Generic words such as "exceeded" occur in unrelated failures. Replaying a command
+// after those failures can repeat work that has already completed.
 export const QUOTA_ERROR_PATTERNS: RegExp[] = [
-  /usage\s*limit/i,
-  /quota/i,
-  /exceeded/i,
-  /insufficient\s+credits/i,
-  /insufficient\s+quota/i,
-  /credits?\s+exhausted/i
+  /\busage_limit_reached\b/i,
+  /\b(?:hit|reached|exceeded) (?:your |the )?usage limit\b/i,
+  /\busage limit (?:has been )?(?:reached|exceeded)\b/i,
+  /\binsufficient(?:\s+|_)(?:credits|quota)\b/i,
+  /\bcredits?\s+exhausted\b/i,
+  /\bexceeded your (?:current )?quota\b/i
 ];
 
 export const MAX_CAPTURED_LINES = 200;
+export const MAX_CAPTURED_CHARS = 64 * 1024;

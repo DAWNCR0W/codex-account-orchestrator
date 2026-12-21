@@ -145,6 +145,26 @@ Reports include account names, timing, and failure counts. Review account names 
 
 The local gateway listens on `127.0.0.1:4319` by default. It has no client authentication and only accepts loopback bind addresses. Other programs on the same machine may be able to contact it. Use it only on a trusted machine.
 
+### Remote gateway and service management
+
+Remote operation is explicitly opt-in and requires private-network binding and client authentication. Create a client credential and start the remote gateway with:
+
+```bash
+cao gateway auth add mac --ips 100.65.232.16
+cao gateway start --remote --bind 100.91.114.100 --save
+```
+
+Raw client tokens are stored in owner-only files; `gateway.json` contains only token hashes. Remote mode supports authenticated `/health`, `/ready`, `/status`, and `/usage` endpoints. Local mode retains its existing behavior and upstream routes.
+
+Linux users can manage the gateway as a systemd user service with `cao service install`, `enable`, `start`, `status`, `logs`, and `doctor`. The Mac can register one additional CAO provider without replacing the official Codex executable or changing the default OpenAI provider:
+
+```bash
+cao client add dev2 --url http://100.91.114.100:4319
+cao client test dev2
+```
+
+See [the architecture](docs/architecture.md), [remote gateway guide](docs/remote-gateway.md), [service management](docs/service-management.md), [client configuration](docs/client-configuration.md), [security model](docs/security.md), [migration guide](docs/migration.md), and [troubleshooting](docs/troubleshooting.md).
+
 Start the gateway:
 
 ```bash
@@ -159,7 +179,7 @@ cao gateway start --no-app-env
 
 To save a different port, run `cao gateway start --port 5000 --save`. After a successful bind, CAO writes the settings to `gateway.json` in the selected data directory. Command-line options take precedence over the saved settings, followed by built-in defaults. Both `cao run --gateway` and `cao gateway enable` use the saved listener by default.
 
-Use `cao gateway status` to inspect saved settings and account cooldowns. Check the running listener with `GET /health` or `HEAD /health`. CAO rejects invalid saved settings and upstream URLs pointing back to the listener. Upstream URLs require HTTPS except on loopback, and redirects are rejected. Only use endpoints you trust with the request and account data.
+Use `cao gateway status` to inspect saved settings and account cooldowns. Check the running listener with `GET /health` or `HEAD /health`. CAO rejects invalid saved settings and upstream URLs pointing back to the listener. Upstream URLs require HTTPS except on loopback or explicitly configured private-network addresses, and redirects are rejected. Only use endpoints you trust with the request and account data.
 
 - The request body limit defaults to 64 MiB. Change it with `--max-request-bytes`. Error bodies larger than 64 KiB after decompression are replaced with a short error message.
 - `--timeout-ms` defaults to 120000. It limits the wait for upstream headers and error bodies. For successful streams, each chunk resets the idle timer.

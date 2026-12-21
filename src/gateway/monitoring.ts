@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { readUsage } from "../usage";
 import { AccountPool } from "./account_pool";
-import type { GatewayConfig } from "./gateway_config";
+import { gatewayClientUrl, isLoopback, type GatewayConfig } from "./gateway_config";
 
 interface ClientActivity {
   active: number;
@@ -53,8 +53,9 @@ export class GatewayMetrics {
       version: require("../../package.json").version,
       pid: process.pid,
       uptimeMs: Date.now() - this.startedAtMs,
-      endpoint: `${config.bindAddress}:${config.port}`,
-      transport: config.remote ? "tailscale" : "loopback",
+      endpoint: gatewayClientUrl(config).slice("http://".length),
+      remote: config.remote,
+      transport: isLoopback(config.bindAddress) ? "loopback" : "private-network",
       clients: this.clients.size,
       activeRequests: this.activeRequests,
       totalRequests: this.totalRequests,
@@ -97,7 +98,8 @@ export async function handleMonitoringRequest(
     const result = await readUsage(pool.getBaseDir(), account.name, { codex: "codex", timeoutMs: 15_000 });
     return {
       name: account.name,
-      authentication: "authenticated",
+      authentication: result.status === "ok" ? "authenticated"
+        : result.status === "not-signed-in" ? "not-signed-in" : "unknown",
       availability: account.cooldownUntilMs <= Date.now() ? "ready" : "cooldown",
       ...result,
       observedAtMs: result.status === "ok" ? Date.now() : null,

@@ -20,6 +20,8 @@ interface ClientState {
   profileExisted: boolean;
   configInstalled: string;
   profileInstalled: string;
+  configOriginal: string;
+  profileOriginal: string;
 }
 
 function fingerprint(value: string): string {
@@ -43,7 +45,8 @@ function readState(file: string): ClientState | undefined {
     const value = JSON.parse(raw) as Partial<ClientState>;
     if (typeof value.name !== "string" || typeof value.configExisted !== "boolean" ||
         typeof value.profileExisted !== "boolean" || typeof value.configInstalled !== "string" ||
-        typeof value.profileInstalled !== "string") throw new Error("invalid");
+        typeof value.profileInstalled !== "string" || typeof value.configOriginal !== "string" ||
+        typeof value.profileOriginal !== "string") throw new Error("invalid");
     return value as ClientState;
   } catch {
     throw new Error("Invalid CAO client state file: " + file);
@@ -55,14 +58,17 @@ function writeNewBackup(file: string, contents: string | undefined): void {
   fs.writeFileSync(file, contents ?? "", { flag: "wx", mode: 0o600 });
 }
 
-function restoreFile(file: string, backup: string, existed: boolean): void {
-  if (!existed) {
-    fs.rmSync(file, { force: true });
-    return;
+function verifiedBackup(file: string, digest: string, existed: boolean): string | undefined {
+  const data = readRegular(file);
+  if (data === undefined || fingerprint(data) !== digest || (!existed && data !== "")) {
+    throw new Error("Missing or inconsistent CAO client backup: " + file);
   }
-  const contents = readRegular(backup);
-  if (contents === undefined) throw new Error("Missing CAO client backup: " + backup);
-  writeFileAtomic(file, contents, 0o600);
+  return existed ? data : undefined;
+}
+
+function restoreFile(file: string, contents: string | undefined): void {
+  if (contents === undefined) fs.rmSync(file, { force: true });
+  else writeFileAtomic(file, contents, 0o600);
 }
 
 export class ClientStore {
@@ -115,8 +121,14 @@ export class ClientStore {
     const profile = clientProfileContents(options.name);
     const configBackup = this.configBackup();
     const profileBackup = this.profileBackup(options.name);
+    if (previous) {
+      verifiedBackup(configBackup, previous.configOriginal, previous.configExisted);
+      verifiedBackup(profileBackup, previous.profileOriginal, previous.profileExisted);
+    }
     let configBackupCreated = false;
     let profileBackupCreated = false;
+    let configWritten = false;
+    let profileWritten = false;
     try {
       if (!previous) {
         writeNewBackup(configBackup, current);
@@ -125,33 +137,25 @@ export class ClientStore {
         profileBackupCreated = true;
       }
       writeFileAtomic(this.configPath, updated, 0o600);
+      configWritten = true;
       writeFileAtomic(profilePath, profile, 0o600);
+      profileWritten = true;
       const state: ClientState = {
         name: options.name,
         configExisted: previous?.configExisted ?? current !== undefined,
         profileExisted: previous?.profileExisted ?? currentProfile !== undefined,
+        configOriginal: previous?.configOriginal ?? fingerprint(current ?? ""),
+        profileOriginal: previous?.profileOriginal ?? fingerprint(currentProfile ?? ""),
         configInstalled: fingerprint(updated),
         profileInstalled: fingerprint(profile)
       };
       writeJsonFile(statePath, state);
     } catch (error) {
-      if (!previous) {
-        if (configBackupCreated) {
-          restoreFile(this.configPath, configBackup, current !== undefined);
-          fs.rmSync(configBackup, { force: true });
-        }
-        if (profileBackupCreated) {
-          restoreFile(profilePath, profileBackup, currentProfile !== undefined);
-          fs.rmSync(profileBackup, { force: true });
-        }
-        fs.rmSync(statePath, { force: true });
-      } else if (previous) {
-        if (previous.configExisted) writeFileAtomic(this.configPath, current ?? "", 0o600);
-        else fs.rmSync(this.configPath, { force: true });
-        if (previous.profileExisted) writeFileAtomic(profilePath, currentProfile ?? "", 0o600);
-        else fs.rmSync(profilePath, { force: true });
-        writeJsonFile(statePath, previous);
-      }
+      // A failed update must return to the last installed pair, even on a fresh Codex home.
+      if (profileWritten) restoreFile(profilePath, currentProfile);
+      if (configWritten) restoreFile(this.configPath, current);
+      if (configBackupCreated) fs.rmSync(configBackup, { force: true });
+      if (profileBackupCreated) fs.rmSync(profileBackup, { force: true });
       throw error;
     }
   }
@@ -167,8 +171,16 @@ export class ClientStore {
         fingerprint(currentProfile ?? "") !== state.profileInstalled) {
       throw new Error("Codex client configuration changed; refusing to remove it automatically.");
     }
-    restoreFile(this.configPath, this.configBackup(), state.configExisted);
-    restoreFile(profilePath, this.profileBackup(name), state.profileExisted);
+    // Validate both originals before changing either file.
+    const config = verifiedBackup(this.configBackup(), state.configOriginal, state.configExisted);
+    const profile = verifiedBackup(this.profileBackup(name), state.profileOriginal, state.profileExisted);
+    restoreFile(this.configPath, config);
+    try {
+      restoreFile(profilePath, profile);
+    } catch (error) {
+      restoreFile(this.configPath, current);
+      throw error;
+    }
     fs.rmSync(this.configBackup(), { force: true });
     fs.rmSync(this.profileBackup(name), { force: true });
     fs.rmSync(statePath, { force: true });

@@ -41,6 +41,20 @@ test('service installation is owned, idempotent, and preserves account data on r
   assert.equal(fs.readFileSync(accountFile, 'utf8'), 'private');
 });
 
+test('service uninstall leaves the unit in place if stopping or disabling fails', (t) => {
+  for (const action of ['stop', 'disable']) {
+    const dir = tempDir(t);
+    const unitPath = path.join(dir, 'cao-gateway.service');
+    const service = new GatewayService(dir, {
+      unitPath,
+      runner: (_, args) => ({ status: args.includes(action) ? 1 : 0, stdout: '', stderr: '' })
+    });
+    service.install();
+    assert.throws(() => service.uninstall(), new RegExp(action + ' failed'));
+    assert.ok(fs.existsSync(unitPath));
+  }
+});
+
 test('service lifecycle, logs, and doctor use the managed unit safely', async (t) => {
   const dir = tempDir(t);
   const unitPath = path.join(dir, 'cao-gateway.service');

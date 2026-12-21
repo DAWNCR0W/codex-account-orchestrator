@@ -18,7 +18,7 @@ macOS official ChatGPT Desktop / Codex CLI
 +------------------------------------------------------+
 ```
 
-The gateway remains loopback-only by default. Remote mode requires an explicit `remote: true` setting, a private/loopback bind address, at least one client when the service starts, and the default Authorization override. A public wildcard listener is never created implicitly.
+The gateway remains loopback-only by default. Adding a client saves `remote: true`. Remote mode requires a private/loopback bind address, at least one client when the service starts, and the default Authorization override. A public wildcard listener is never created implicitly.
 
 The Balanced account-selection work is tracked separately in PR #20. This architecture does not require or duplicate that review item.
 

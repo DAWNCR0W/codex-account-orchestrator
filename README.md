@@ -147,31 +147,33 @@ The local gateway listens on `127.0.0.1:4319` by default. It has no client authe
 
 ### Remote gateway and service management
 
-Remote operation is explicitly opt-in and requires private-network binding and client authentication. Create a client credential and start the remote gateway with:
+Remote operation requires client authentication and a private or loopback address. Replace the example addresses with your own. The first command enables remote mode in the saved settings. The second runs the gateway in the foreground.
 
 ```bash
-cao gateway auth add mac --ips 100.65.232.16
-cao gateway start --remote --bind 100.91.114.100 --save
+cao gateway auth add mac --ips 100.101.102.3
+cao gateway start --remote --bind 100.101.102.4 --save
 ```
 
-Raw client tokens are stored in owner-only files; `gateway.json` contains only token hashes. Remote mode supports authenticated `/health`, `/ready`, `/status`, and `/usage` endpoints. Local mode retains its existing behavior and upstream routes.
+Client tokens are stored in owner-only files. Only hashes are saved in `gateway.json`. Remote mode supports authenticated `/health`, `/ready`, `/status`, and `/usage` endpoints. Local mode retains its existing behavior and upstream routes.
 
-Linux users can manage the gateway as a systemd user service with `cao service install`, `enable`, `start`, `status`, `logs`, and `doctor`. The Mac can register one additional CAO provider without replacing the official Codex executable or changing the default OpenAI provider:
+Once startup succeeds, stop the foreground gateway with Ctrl+C before starting the [systemd user service](docs/service-management.md). On the Mac, first [install the client credential](docs/client-configuration.md), then register the CAO provider. The official Codex executable and default OpenAI provider stay in place.
 
 ```bash
-cao client add dev2 --url http://100.91.114.100:4319
+cao client add dev2 --url http://100.101.102.4:4319
 cao client test dev2
 ```
 
 See [the architecture](docs/architecture.md), [remote gateway guide](docs/remote-gateway.md), [service management](docs/service-management.md), [client configuration](docs/client-configuration.md), [security model](docs/security.md), [migration guide](docs/migration.md), and [troubleshooting](docs/troubleshooting.md).
 
-Start the gateway:
+### Local gateway
+
+Start the gateway using the saved settings. A fresh data directory defaults to loopback.
 
 ```bash
 cao gateway start
 ```
 
-On macOS, `cao gateway start` also exports `OPENAI_BASE_URL` via `launchctl` (so the Codex desktop app can route through the gateway when launched from Dock/Finder). You can disable this with:
+On macOS in local mode, `cao gateway start` also exports `OPENAI_BASE_URL` via `launchctl` (so the Codex desktop app can route through the gateway when launched from Dock/Finder). You can disable this with:
 
 ```bash
 cao gateway start --no-app-env
@@ -179,7 +181,7 @@ cao gateway start --no-app-env
 
 To save a different port, run `cao gateway start --port 5000 --save`. After a successful bind, CAO writes the settings to `gateway.json` in the selected data directory. Command-line options take precedence over the saved settings, followed by built-in defaults. Both `cao run --gateway` and `cao gateway enable` use the saved listener by default.
 
-Use `cao gateway status` to inspect saved settings and account cooldowns. Check the running listener with `GET /health` or `HEAD /health`. CAO rejects invalid saved settings and upstream URLs pointing back to the listener. Upstream URLs require HTTPS except on loopback or explicitly configured private-network addresses, and redirects are rejected. Only use endpoints you trust with the request and account data.
+Use `cao gateway status` to inspect saved settings and account cooldowns. Check the running listener with `GET /health` or `HEAD /health`. CAO rejects invalid saved settings and upstream URLs pointing back to the listener. Upstream URLs require HTTPS except on loopback, and redirects are rejected. Only use endpoints you trust with the request and account data.
 
 - The request body limit defaults to 64 MiB. Change it with `--max-request-bytes`. Error bodies larger than 64 KiB after decompression are replaced with a short error message.
 - `--timeout-ms` defaults to 120000. It limits the wait for upstream headers and error bodies. For successful streams, each chunk resets the idle timer.

@@ -59,15 +59,15 @@ function remoteFixture(t, options = {}) {
 }
 
 test('remote configuration requires explicit private networking and clients', () => {
-  const client = makeClientConfig('mac', 'secret', ['100.65.232.16']);
+  const client = makeClientConfig('mac', 'secret', ['100.101.102.3']);
   const config = resolveGatewayConfig({
     remote: true,
-    bindAddress: '100.91.114.100',
+    bindAddress: '100.101.102.4',
     clients: [client]
   });
   assert.equal(config.remote, true);
   assert.equal(config.clients[0].id, 'mac');
-  assert.equal(validateBaseUrl('http://100.91.114.100:4319'), 'http://100.91.114.100:4319');
+  assert.equal(validateBaseUrl('http://100.101.102.4:4319'), 'http://100.101.102.4:4319');
   assert.throws(() => resolveGatewayConfig({ bindAddress: '0.0.0.0' }), /loopback/);
   assert.throws(() => resolveGatewayConfig({
     remote: true, bindAddress: '8.8.8.8', clients: [client]
@@ -97,6 +97,8 @@ test('remote gateway authenticates clients and keeps upstream credentials separa
   assert.equal(status.status, 200);
   const statusBody = await status.json();
   assert.equal(statusBody.pid, process.pid);
+  assert.equal(statusBody.transport, 'loopback');
+  assert.equal(statusBody.remote, true);
   assert.ok(statusBody.totalRequests >= 1);
   assert.equal(statusBody.configurationValid, true);
   assert.equal(JSON.stringify(statusBody).includes(f.token), false);
@@ -122,10 +124,10 @@ test('remote client IP restrictions and forwarded headers are enforced', async (
 
   const forwarded = await remoteFixture(t, {
     trustForwardedFor: true,
-    clients: [makeClientConfig('mac', 'client-secret', ['100.65.232.16'])]
+    clients: [makeClientConfig('mac', 'client-secret', ['100.101.102.3'])]
   });
   const allowed = await forwarded.request('/health', {
-    headers: { authorization: 'Bearer client-secret', 'x-forwarded-for': '100.65.232.16' }
+    headers: { authorization: 'Bearer client-secret', 'x-forwarded-for': '100.101.102.3' }
   });
   assert.equal(allowed.status, 200);
   const invalid = await forwarded.request('/health', {
@@ -174,6 +176,16 @@ test('client token rotation and revocation invalidate old credentials', (t) => {
   assert.equal(fs.existsSync(tokenFile), false);
   assert.equal(runCli(dir, ['gateway', 'auth', 'remove', 'mac']).status, 0);
   assert.equal(loadGatewayConfig(dir).clients.length, 0);
+});
+
+test('remote usage reports missing sign-in instead of an authenticated sample', async (t) => {
+  const f = await remoteFixture(t);
+  fs.unlinkSync(path.join(f.dir, 'account', 'auth.json'));
+  const response = await f.request('/usage', { headers: { authorization: 'Bearer ' + f.token } });
+  const { accounts } = await response.json();
+  assert.equal(accounts[0].authentication, 'not-signed-in');
+  assert.equal(accounts[0].observedAtMs, null);
+  assert.equal(accounts[0].stale, true);
 });
 
 test('remote usage endpoint keeps independent windows and redacts credentials', async (t) => {

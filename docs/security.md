@@ -2,7 +2,7 @@
 
 ## Authentication and authorization
 
-Remote gateways use dedicated bearer tokens. CAO stores SHA-256 token hashes in `gateway.json` and keeps raw tokens in owner-only files. Tokens are generated without command-line arguments and are not printed by `gateway auth` commands. Rotation replaces the token file and hash; revocation disables the client and removes its token file.
+Remote gateways use dedicated bearer tokens. Use an encrypted private transport such as [Tailscale](https://tailscale.com/docs/reference/connection-types) or a TLS proxy. A private IP address alone does not provide encryption. CAO stores SHA-256 token hashes in `gateway.json` and keeps raw tokens in owner-only files. Tokens are generated without command-line arguments and are not printed by `gateway auth` commands. Rotation replaces the token file and hash; revocation disables the client and removes its token file.
 
 Each client can have an IP allowlist. The socket address is used by default. `trustForwardedFor` is an explicit reverse-proxy option; invalid forwarded addresses are rejected. Browser-originated requests with `Origin`, `Cookie`, or `Sec-Fetch-Site` headers are rejected in remote mode.
 

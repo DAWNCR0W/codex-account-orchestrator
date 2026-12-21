@@ -1,5 +1,6 @@
 import { Command, Option } from "commander";
 import { once } from "node:events";
+import { isDeepStrictEqual } from "node:util";
 import os from "node:os";
 import path from "node:path";
 
@@ -16,7 +17,7 @@ import {
   revokeGatewayClient,
   rotateGatewayClient
 } from "./client_auth_store";
-import { gatewayClientUrl, loadGatewayConfig, resolveGatewayConfig, saveGatewayConfig, validateBaseUrl } from "./gateway_config";
+import { gatewayClientUrl, getGatewayConfigPath, loadGatewayConfig, resolveGatewayConfig, saveGatewayConfig, validateBaseUrl } from "./gateway_config";
 import { startGatewayServer } from "./server";
 import { disableGatewayShim, enableGatewayShim } from "./codex_shim";
 import type { GatewayConfig } from "./gateway_config";
@@ -49,7 +50,7 @@ export function registerGatewayCommands(program: Command): void {
   gateway
     .command("start")
     .description("Start the gateway. Explicit options override gateway.json.")
-    .option("--bind <address>", "Loopback address (default 127.0.0.1)")
+    .option("--bind <address>", "Loopback address or private address in remote mode (default 127.0.0.1)")
     .option("--port <port>", "Port (default 4319)", integerInRange(1, 65535))
     .option("--base-url <url>", "Upstream base URL", validateBaseUrl)
     .option("--remote", "Enable authenticated remote gateway mode")
@@ -75,17 +76,28 @@ export function registerGatewayCommands(program: Command): void {
         throw new Error("No usable account files found. Run `cao add` first.");
       }
 
-      const server = startGatewayServer(pool, config);
+      const server = startGatewayServer(pool, config, () => {
+        const saved = loadGatewayConfig(baseDir);
+        return saved.remote ? saved.clients ?? [] : [];
+      });
       await once(server, "listening");
       try {
-        if (options.save) saveGatewayConfig(config, baseDir);
+        if (options.save) {
+          withMetadataLock(getGatewayConfigPath(baseDir), () => {
+            const latest = startConfig(baseDir, options);
+            if (!isDeepStrictEqual(latest, config)) {
+              throw new Error("Gateway settings changed during startup. Retry with the current configuration.");
+            }
+            saveGatewayConfig(config, baseDir);
+          });
+        }
       } catch (error) {
         server.close();
         throw error;
       }
 
       const clientUrl = gatewayClientUrl(config);
-      const appEnv = options.appEnv && process.platform === "darwin"
+      const appEnv = !config.remote && options.appEnv && process.platform === "darwin"
         ? applyLaunchctlEnv("OPENAI_BASE_URL", clientUrl)
         : undefined;
       let stopping = false;
@@ -120,32 +132,36 @@ export function registerGatewayCommands(program: Command): void {
 
   const auth = gateway.command("auth").description("Manage remote gateway clients");
   const authBaseDir = () => getBaseDir(program.opts().dataDir);
+  const editClients = <T>(edit: (baseDir: string) => T): T => {
+    const dir = authBaseDir();
+    return withMetadataLock(getGatewayConfigPath(dir), () => edit(dir));
+  };
   auth.command("add")
     .argument("<id>", "Client ID")
     .requiredOption("--ips <addresses>", "Comma-separated allowed client IP addresses")
     .action((id: string, options: { ips: string }) => {
       const ips = options.ips.split(",").map((value) => value.trim()).filter(Boolean);
       if (ips.length === 0) throw new Error("At least one client IP address is required.");
-      const file = addGatewayClient(authBaseDir(), id, ips);
+      const file = editClients((dir) => addGatewayClient(dir, id, ips));
       process.stdout.write(`Client credential written: ${file}\n`);
       process.stdout.write("Transfer the credential file securely; the token was not printed.\n");
     });
   auth.command("rotate")
     .argument("<id>", "Client ID")
     .action((id: string) => {
-      const file = rotateGatewayClient(authBaseDir(), id);
+      const file = editClients((dir) => rotateGatewayClient(dir, id));
       process.stdout.write(`Client credential rotated: ${file}\n`);
     });
   auth.command("revoke")
     .argument("<id>", "Client ID")
     .action((id: string) => {
-      revokeGatewayClient(authBaseDir(), id);
+      editClients((dir) => revokeGatewayClient(dir, id));
       process.stdout.write(`Client revoked: ${id}\n`);
     });
   auth.command("remove")
     .argument("<id>", "Client ID")
     .action((id: string) => {
-      removeGatewayClient(authBaseDir(), id);
+      editClients((dir) => removeGatewayClient(dir, id));
       process.stdout.write(`Client removed: ${id}\n`);
     });
   auth.command("list").action(() => {

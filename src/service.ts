@@ -129,8 +129,8 @@ export class GatewayService {
     if (fs.existsSync(this.unitPath)) {
       const contents = fs.readFileSync(this.unitPath, "utf8");
       if (!contents.startsWith(UNIT_MARKER + "\n")) throw new Error("Refusing to remove an unmanaged systemd unit.");
-      this.systemctl(["stop", this.unitName]);
-      this.systemctl(["disable", this.unitName]);
+      this.stop();
+      this.disable();
       fs.rmSync(this.unitPath, { force: true });
       this.checked(this.systemctl(["daemon-reload"]), "daemon-reload");
     }

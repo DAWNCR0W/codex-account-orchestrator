@@ -107,14 +107,14 @@ cao status --report json   # JSON 보고서
 원격 모드는 명시적으로 활성화해야 하며 private network 바인딩과 클라이언트 인증이 필요합니다.
 
 ```bash
-cao gateway auth add mac --ips 100.65.232.16
-cao gateway start --remote --bind 100.91.114.100 --save
+cao gateway auth add mac --ips 100.101.102.3
+cao gateway start --remote --bind 100.101.102.4 --save
 ```
 
 (raw 토큰은 owner-only 파일에 저장되고 `gateway.json`에는 해시만 저장됩니다.) Linux에서는 `cao service` 명령으로 systemd 사용자 서비스를 관리할 수 있습니다. Mac은 공식 Codex 실행 파일이나 기본 OpenAI provider를 변경하지 않고 CAO provider 하나를 추가할 수 있습니다.
 
 ```bash
-cao client add dev2 --url http://100.91.114.100:4319
+cao client add dev2 --url http://100.101.102.4:4319
 cao client test dev2
 ```
 

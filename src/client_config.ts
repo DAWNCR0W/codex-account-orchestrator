@@ -114,6 +114,7 @@ function block(options: ClientProviderOptions): string {
 
 export function configureClientProvider(original: string, options: ClientProviderOptions): string {
   if (!/^[a-zA-Z0-9_-]+$/.test(options.name)) throw new Error("Invalid client provider name.");
+  if (options.name.toLowerCase() === "openai") throw new Error("The built-in OpenAI provider is reserved.");
   const bom = original.startsWith("\uFEFF") ? "\uFEFF" : "";
   const text = original.slice(bom.length);
   const newline = text.includes("\r\n") ? "\r\n" : "\n";
@@ -174,11 +175,12 @@ export function listClientProviders(original: string): ClientProviderInfo[] {
   const text = original.startsWith("\uFEFF") ? original.slice(1) : original;
   const entries = parse(text);
   const tables = entries.filter((entry): entry is AST.TOMLTable =>
-    entry.type === "TOMLTable" && entry.kind === "standard" && entry.resolvedKey.length === 2 &&
-    entry.resolvedKey[0] === "model_providers"
+    entry.type === "TOMLTable" && entry.kind === "standard" && entry.resolvedKey[0] === "model_providers"
   );
   const result: ClientProviderInfo[] = [];
   for (const table of tables) {
+    // Only roots are providers. Their credential references live in separate auth tables.
+    if (table.resolvedKey.length !== 2) continue;
     const [start, end] = table.range;
     if (!text.slice(start, end).includes(MANAGED_MARKER)) continue;
     const baseUrl = settingValue(table, "base_url");

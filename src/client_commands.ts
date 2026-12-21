@@ -5,10 +5,12 @@ import path from "node:path";
 
 import { ClientStore } from "./client_store";
 import { getCodexConfigPath } from "./gateway/codex_config";
+import { withMetadataLock } from "./metadata_lock";
 
 export function registerClientCommands(program: Command): void {
   const client = program.command("client").description("Manage remote CAO client providers");
   const make = (): ClientStore => new ClientStore(getCodexConfigPath());
+  const installation = path.join(os.homedir(), ".cao-gateway-install");
   const defaultTokenFile = path.join(os.homedir(), ".config", "cao-dev2", "client.key");
 
   client.command("add")
@@ -18,12 +20,12 @@ export function registerClientCommands(program: Command): void {
     .option("--display-name <name>", "Provider display name")
     .action((name: string, options: { url: string; tokenFile: string; displayName?: string }) => {
       const store = make();
-      store.add({
+      withMetadataLock(installation, () => store.add({
         name,
         baseUrl: options.url,
         tokenFile: path.resolve(options.tokenFile),
         ...(options.displayName ? { displayName: options.displayName } : {})
-      });
+      }));
       process.stdout.write(`Codex config updated: ${getCodexConfigPath()}\n`);
       process.stdout.write(`Codex profile written: ${path.join(path.dirname(getCodexConfigPath()), `${name}.config.toml`)}\n`);
       process.stdout.write("Client credential was referenced by path and was not copied into config.toml.\n");
@@ -49,7 +51,7 @@ export function registerClientCommands(program: Command): void {
   client.command("remove")
     .argument("<name>", "Provider name")
     .action((name: string) => {
-      make().remove(name);
+      withMetadataLock(installation, () => make().remove(name));
       process.stdout.write(`Codex client provider removed: ${name}\n`);
     });
   client.command("doctor").action(async () => {

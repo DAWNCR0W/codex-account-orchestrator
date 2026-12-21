@@ -3,16 +3,17 @@
 The client commands manage one CAO provider and its Codex profile without replacing the official Codex executable or changing the default OpenAI provider.
 
 ```sh
-# Transfer the server-generated token file to the Mac first.
-cao client add dev2 --url http://100.91.114.100:4319
+# Store the server-generated client key at ~/.config/cao-dev2/client.key with mode 0600.
+# Replace the example address with the server address.
+cao client add dev2 --url http://100.101.102.4:4319
 
 cao client list
 cao client test dev2
 ```
 
-The default token file is `~/.config/cao-dev2/client.key`. Use `--token-file` to select another owner-only file. The provider's auth command reads that file at request time; the raw token is not written to `config.toml`, logs, or Git.
+The default token file is `~/.config/cao-dev2/client.key`. Use `--token-file` to select another owner-only file. The provider references that path and requests a credential refresh every 30 seconds. Keep the key outside repositories.
 
-`cao client add` writes a backup and fingerprint state before changing `~/.codex/config.toml` and `<name>.config.toml`. It refuses to overwrite an unmanaged provider or profile. `cao client remove <name>` restores the saved configuration when no manual edits have occurred since the last CAO write.
+`cao client add` creates backups before updating `~/.codex/config.toml` and `<name>.config.toml`. It refuses to overwrite an unmanaged provider or profile. `cao client remove <name>` checks the fingerprints of both installed files and both backups before restoring the saved configuration.
 
 The resulting provider can be selected in the official desktop application. The CLI can use the normal configuration or the generated profile:
 

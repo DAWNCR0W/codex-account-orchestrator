@@ -33,6 +33,10 @@ test('gateway configuration accepts loopback and normalizes IPv6 client URLs', (
   assert.equal(gatewayClientUrl(resolveGatewayConfig({ bindAddress: '::1' })), 'http://[::1]:4319');
   assert.equal(validateBaseUrl('https://example.test/v1/'), 'https://example.test/v1');
   assert.equal(validateBaseUrl('http://[::1]:8080'), 'http://[::1]:8080');
+  const ipv6 = resolveGatewayConfig({ remote: true, bindAddress: '[fd00::10]' });
+  assert.equal(ipv6.bindAddress, 'fd00::10');
+  assert.equal(gatewayClientUrl(ipv6), 'http://[fd00::10]:4319');
+  assert.throws(() => resolveGatewayConfig({ baseUrl: 'http://192.168.1.8' }), /Upstream URLs require HTTPS/);
   assert.throws(() => resolveGatewayConfig({ bindAddress: '0.0.0.0' }), /loopback/);
   for (const bad of ['http://example.test', 'file:///tmp', 'https://example.test/?a=1', 'https://name@example.test', 'bad']) {
     assert.throws(() => validateBaseUrl(bad));
@@ -105,6 +109,44 @@ test('start uses explicit flags over saved values, serves health and stops clean
     child.kill('SIGTERM');
     assert.deepEqual(await closed, [0, null]);
   });
+
+test('the running CLI observes client changes without restarting its listener', { timeout: 20000 }, async (t) => {
+  const dir = fixture(t);
+  const reserved = await listen(t);
+  const port = reserved.address().port;
+  await new Promise((resolve) => reserved.close(resolve));
+  const auth = (...args) => {
+    const result = runCli(dir, ['gateway', 'auth', ...args]);
+    assert.equal(result.status, 0, result.stderr);
+  };
+  auth('add', 'test', '--ips', '127.0.0.1');
+  const child = spawn(process.execPath, [cliPath, '--data-dir', dir, 'gateway', 'start',
+    '--port', String(port), '--remote', '--save'], {
+    env: { HOME: dir, PATH: dir }, timeout: 15000, killSignal: 'SIGKILL'
+  });
+  t.after(() => { if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL'); });
+  const closed = once(child, 'close');
+  const [message] = await Promise.race([once(child.stdout, 'data'), closed]);
+  assert.match(String(message), /Gateway started/);
+  const readKey = () => fs.readFileSync(path.join(dir, 'clients', 'test.key'), 'utf8').trim();
+  const health = async (key) => {
+    const response = await fetch('http://127.0.0.1:' + port + '/health', {
+      headers: { authorization: 'Bearer ' + key }, signal: AbortSignal.timeout(3000)
+    });
+    await response.body?.cancel();
+    return response.status;
+  };
+  const first = readKey();
+  assert.equal(await health(first), 200);
+  auth('rotate', 'test');
+  const second = readKey();
+  assert.equal(await health(first), 401);
+  assert.equal(await health(second), 200);
+  auth('revoke', 'test');
+  assert.equal(await health(second), 401);
+  child.kill('SIGTERM');
+  assert.deepEqual(await closed, [0, null]);
+});
 
 test('an upstream cannot point at the gateway itself, including localhost and standard ports', (t) => {
   for (const settings of [

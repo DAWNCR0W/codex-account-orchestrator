@@ -11,7 +11,7 @@ cao service logs
 cao service doctor
 ```
 
-Use `cao service stop`, `cao service restart`, `cao service disable`, and `cao service uninstall` for controlled lifecycle operations. The service survives SSH logout and is restarted on failure according to the unit policy. `systemctl --user` must be available and the user must have a running user manager.
+Use `cao service stop`, `cao service restart`, `cao service disable`, and `cao service uninstall` for controlled lifecycle operations. The unit restarts on failure. It needs `systemctl --user` and a running user manager. For startup at boot and operation after the final logout, check `loginctl show-user "$USER" -p Linger`. See the [loginctl documentation](https://man7.org/linux/man-pages/man1/loginctl.1.html) for the host administrator’s options. CAO leaves the host policy unchanged. Stop any foreground gateway before starting the service.
 
 ## Data and rollback
 

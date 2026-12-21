@@ -6,7 +6,11 @@ import { GatewayConfig } from "./gateway_config";
 import { GatewayMetrics, handleMonitoringRequest } from "./monitoring";
 import { OpenAiGateway } from "./openai_gateway";
 
-export function startGatewayServer(pool: AccountPool, config: GatewayConfig): http.Server {
+export function startGatewayServer(
+  pool: AccountPool,
+  config: GatewayConfig,
+  readClients?: () => GatewayConfig["clients"]
+): http.Server {
   if (config.remote && (config.clients ?? []).length === 0) {
     throw new Error("Remote gateway requires at least one authenticated client.");
   }
@@ -14,7 +18,18 @@ export function startGatewayServer(pool: AccountPool, config: GatewayConfig): ht
   const metrics = new GatewayMetrics();
 
   const server = http.createServer(async (req, res) => {
-    const clientId = authorizeGatewayRequest(req, res, config);
+    // Keep the listener and upstream fixed. Client changes apply to the next request.
+    let access = config;
+    if (config.remote && readClients) {
+      try {
+        access = { ...config, clients: readClients() };
+      } catch {
+        res.writeHead(503, { "content-type": "application/json", "cache-control": "no-store" });
+        res.end(JSON.stringify({ error: "client_configuration_unavailable" }));
+        return;
+      }
+    }
+    const clientId = authorizeGatewayRequest(req, res, access);
     if (!clientId) return;
     const startedAtMs = metrics.requestStarted(clientId);
     let finished = false;

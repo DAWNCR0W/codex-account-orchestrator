@@ -88,7 +88,7 @@ export function saveGatewayConfig(config: Partial<GatewayConfig>, baseDir = getB
   writeJsonFile(getGatewayConfigPath(baseDir), config);
 }
 
-function isLoopback(host: string): boolean {
+export function isLoopback(host: string): boolean {
   return host === "localhost" || host === "::1" || host === "[::1]" ||
     (isIPv4(host) && host.startsWith("127."));
 }
@@ -148,7 +148,7 @@ export function validateBaseUrl(input: string): string {
 }
 
 export function gatewayClientUrl(config: GatewayConfig): string {
-  const host = config.bindAddress === "::1" ? "[::1]" : config.bindAddress;
+  const host = isIPv6(config.bindAddress) ? `[${config.bindAddress}]` : config.bindAddress;
   return `http://${host}:${config.port}`;
 }
 
@@ -164,7 +164,11 @@ function sanitizeGatewayConfig(config: GatewayConfig): GatewayConfig {
   const safePort = clampInt(config.port, DEFAULT_CONFIG.port, 1, 65_535);
   const baseUrl = validateBaseUrl(normalizeString(config.baseUrl, DEFAULT_CONFIG.baseUrl));
   const upstream = new URL(baseUrl);
-  const listener = bind === "::1" ? "[::1]" : bind;
+  // Private transport for a CAO client does not change the upstream HTTPS requirement.
+  if (upstream.protocol === "http:" && !isLoopback(upstream.hostname)) {
+    throw new Error("Upstream URLs require HTTPS except on loopback.");
+  }
+  const listener = isIPv6(bind) ? `[${bind}]` : bind;
   const aliases = ["localhost", "127.0.0.1", "[::1]"];
   const sameHost = listener === upstream.hostname ||
     (aliases.includes(listener) && aliases.includes(upstream.hostname) &&
@@ -208,7 +212,7 @@ function sanitizeGatewayConfig(config: GatewayConfig): GatewayConfig {
   if (remote && !overrideAuth) throw new Error("Remote gateway requires the default Authorization override.");
 
   return {
-    bindAddress: bind === "[::1]" ? "::1" : bind,
+    bindAddress: bind.replace(/^\[|\]$/g, ""),
     port: safePort,
     baseUrl,
     oauthClientId: normalizeString(config.oauthClientId, DEFAULT_CONFIG.oauthClientId),

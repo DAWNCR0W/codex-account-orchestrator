@@ -48,6 +48,11 @@ function shellLiteral(value: string): string {
   return "'" + value.replace(/'/g, "'\\''") + "'";
 }
 
+function codexDirectories(): string[] {
+  return (process.env.PATH ?? "").split(path.delimiter).filter(Boolean)
+    .map((entry) => path.resolve(entry));
+}
+
 export function enableGatewayShim(baseUrl: string): ShimResult {
   const shimPath = getShimPath();
   const existing = fs.lstatSync(shimPath, { throwIfNoEntry: false });
@@ -58,8 +63,7 @@ export function enableGatewayShim(baseUrl: string): ShimResult {
   if (previous && hasLocalEdits(previous)) {
     throw new Error("The Codex shim has local edits. Run cao gateway disable to save them before enabling again.");
   }
-  const directories = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean)
-    .map((entry) => path.resolve(entry));
+  const directories = codexDirectories();
   const realCodexPath = resolveCodexPath(directories);
   const body = [
     "REAL_CODEX=" + shellLiteral(realCodexPath),
@@ -109,4 +113,8 @@ function resolveCodexPath(directories: string[]): string {
     }
   }
   throw new Error("No executable codex binary found on PATH outside the CAO shim.");
+}
+
+export function resolveRealCodexPath(): string {
+  return resolveCodexPath(codexDirectories());
 }

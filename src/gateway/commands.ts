@@ -10,6 +10,12 @@ import { getBaseDir } from "../paths";
 import { formatTimestampWithRelative } from "../status_output";
 import { disableGatewayConfig, enableGatewayConfig, getCodexConfigPath } from "./codex_config";
 import { AccountPool } from "./account_pool";
+import {
+  addGatewayClient,
+  removeGatewayClient,
+  revokeGatewayClient,
+  rotateGatewayClient
+} from "./client_auth_store";
 import { gatewayClientUrl, loadGatewayConfig, resolveGatewayConfig, saveGatewayConfig, validateBaseUrl } from "./gateway_config";
 import { startGatewayServer } from "./server";
 import { disableGatewayShim, enableGatewayShim } from "./codex_shim";
@@ -42,10 +48,13 @@ export function registerGatewayCommands(program: Command): void {
 
   gateway
     .command("start")
-    .description("Start the local gateway. Explicit options override gateway.json.")
+    .description("Start the gateway. Explicit options override gateway.json.")
     .option("--bind <address>", "Loopback address (default 127.0.0.1)")
     .option("--port <port>", "Port (default 4319)", integerInRange(1, 65535))
     .option("--base-url <url>", "Upstream base URL", validateBaseUrl)
+    .option("--remote", "Enable authenticated remote gateway mode")
+    .option("--max-connections <count>", "Maximum concurrent connections", integerInRange(1, 2_147_483_647))
+    .option("--trust-forwarded-for", "Trust X-Forwarded-For from the configured reverse proxy")
     .option("--cooldown-seconds <seconds>", "Cooldown for quota-hit accounts", nonNegative)
     .option("--max-retry-passes <count>", "Max retry passes per request", nonNegative)
     .option("--timeout-ms <ms>", "Upstream response and stream idle timeout in milliseconds", integerInRange(1000, 2_147_483_647))
@@ -109,19 +118,90 @@ export function registerGatewayCommands(program: Command): void {
       }
     });
 
+  const auth = gateway.command("auth").description("Manage remote gateway clients");
+  const authBaseDir = () => getBaseDir(program.opts().dataDir);
+  auth.command("add")
+    .argument("<id>", "Client ID")
+    .requiredOption("--ips <addresses>", "Comma-separated allowed client IP addresses")
+    .action((id: string, options: { ips: string }) => {
+      const ips = options.ips.split(",").map((value) => value.trim()).filter(Boolean);
+      if (ips.length === 0) throw new Error("At least one client IP address is required.");
+      const file = addGatewayClient(authBaseDir(), id, ips);
+      process.stdout.write(`Client credential written: ${file}\n`);
+      process.stdout.write("Transfer the credential file securely; the token was not printed.\n");
+    });
+  auth.command("rotate")
+    .argument("<id>", "Client ID")
+    .action((id: string) => {
+      const file = rotateGatewayClient(authBaseDir(), id);
+      process.stdout.write(`Client credential rotated: ${file}\n`);
+    });
+  auth.command("revoke")
+    .argument("<id>", "Client ID")
+    .action((id: string) => {
+      revokeGatewayClient(authBaseDir(), id);
+      process.stdout.write(`Client revoked: ${id}\n`);
+    });
+  auth.command("remove")
+    .argument("<id>", "Client ID")
+    .action((id: string) => {
+      removeGatewayClient(authBaseDir(), id);
+      process.stdout.write(`Client removed: ${id}\n`);
+    });
+  auth.command("list").action(() => {
+    const config = loadGatewayConfig(authBaseDir());
+    for (const client of config.clients ?? []) {
+      process.stdout.write(
+        `${client.id} | ips=${client.allowedIps.join(",") || "any"} | ${client.revoked ? "revoked" : "active"}\n`
+      );
+    }
+  });
+
   gateway
     .command("status")
     .description("Show gateway config and account readiness")
-    .action(() => {
+    .option("--json", "Output JSON")
+    .action((options: { json?: boolean }) => {
       const baseDir = getBaseDir(program.opts().dataDir);
       const config = resolveGatewayConfig(loadGatewayConfig(baseDir));
       const pool = AccountPool.loadFromRegistry(baseDir);
       const inspections = inspectAccounts(baseDir);
       const inspectionsByName = new Map(inspections.map((inspection) => [inspection.name, inspection]));
       const nowMs = Date.now();
+      const accounts = pool.getAccounts().map((account) => {
+        const inspection = inspectionsByName.get(account.name);
+        return {
+          name: account.name,
+          status: account.cooldownUntilMs > nowMs ? "cooldown" : "ready",
+          tokenExpiresAtMs: inspection?.tokenDetails?.expiresAtMs ?? null,
+          lastRefreshAtMs: inspection?.lastRefreshAtMs ?? null,
+          consecutiveFailures: account.consecutiveFailures,
+          lastError: account.lastError ?? null
+        };
+      });
+      if (options.json) {
+        process.stdout.write(JSON.stringify({
+          version: require("../../package.json").version,
+          bindAddress: config.bindAddress,
+          port: config.port,
+          upstream: config.baseUrl,
+          remote: config.remote,
+          clients: config.clients.map((client) => ({
+            id: client.id,
+            allowedIps: client.allowedIps,
+            revoked: client.revoked === true
+          })),
+          overrideAuth: config.overrideAuth,
+          maxConnections: config.maxConnections,
+          accounts
+        }, null, 2) + "\n");
+        return;
+      }
 
       process.stdout.write(`Bind: ${config.bindAddress}:${config.port}\n`);
       process.stdout.write(`Upstream: ${config.baseUrl}\n`);
+      process.stdout.write(`Remote: ${config.remote ? "yes" : "no"}\n`);
+      process.stdout.write(`Clients: ${config.clients.length}\n`);
       process.stdout.write(`Override auth: ${config.overrideAuth ? "yes" : "no"}\n`);
       process.stdout.write(`Accounts: ${pool.getAccounts().length}\n`);
 

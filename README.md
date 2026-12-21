@@ -79,7 +79,7 @@ cao run -- exec "summarize README"
 | `cao run --gateway` | Route through gateway |
 | `cao --version` | Print the installed version |
 
-Without `--keep-files`, `cao remove` deletes the account directory, including its Codex history and configuration.
+Without `--keep-files`, `cao remove` deletes the account directory, including its Codex history and configuration. CAO refuses to write through a linked account directory or a name with different capitalization on a case-insensitive volume. If two older entries refer to the same directory, use `cao remove <alias> --keep-files` to drop the extra entry without deleting the shared files.
 
 ## Observability
 
@@ -90,16 +90,18 @@ cao status --compact       # one-line summaries
 cao status --pretty        # force the dashboard view
 ```
 
-Health checks with exit codes (0=ok, 1=warn, 2=error):
+Health checks return exit code 0 for success, 1 for warnings and 2 for errors.
 
 ```bash
 cao status --doctor
 cao status --doctor --json
 ```
 
-The totals count each account once, using its highest severity. The `issues` array lists every finding. Set the warning thresholds with `--expires-within-hours` and `--max-failures`. The defaults are 24 hours and 3 consecutive failures.
+The totals count each account once, using its highest severity. The `issues` array lists every finding. Set the warning thresholds in doctor mode with `--expires-within-hours` and `--max-failures`. The defaults are 24 hours and 3 consecutive failures.
 
-Shareable reports:
+If `registry.json` or `account_status.json` is damaged, doctor returns 2 and includes the affected filenames in the JSON field `invalidFiles`. It still counts usable records. An empty, valid registry returns 0.
+
+Generate a report for sharing.
 
 ```bash
 cao status --report        # Markdown report
@@ -126,7 +128,12 @@ cao gateway start --no-app-env
 
 To save a different port, run `cao gateway start --port 5000 --save`. After a successful bind, CAO writes the settings to `gateway.json` in the selected data directory. Command-line options take precedence over the saved settings, followed by built-in defaults. Both `cao run --gateway` and `cao gateway enable` use the saved listener by default.
 
-Use `cao gateway status` to inspect saved settings and account cooldowns. To check the running listener, request `GET /health` on its port. The default request body limit is 64 MiB. Use `--max-request-bytes` to change it. Upstream URLs require HTTPS except on loopback, and redirects are rejected. Only use endpoints you trust with the request and account data.
+Use `cao gateway status` to inspect saved settings and account cooldowns. Check the running listener with `GET /health` or `HEAD /health`. CAO rejects invalid saved settings and upstream URLs pointing back to the listener. Upstream URLs require HTTPS except on loopback, and redirects are rejected. Only use endpoints you trust with the request and account data.
+
+- The request body limit defaults to 64 MiB. Change it with `--max-request-bytes`. Error bodies larger than 64 KiB after decompression are replaced with a short error message.
+- `--timeout-ms` defaults to 120000. It limits the wait for upstream headers and error bodies. For successful streams, each chunk resets the idle timer.
+- `--upstream-retries` applies to transient network and 5xx failures for GET, HEAD and OPTIONS only. The gateway returns a server's `Retry-After` on 429 or 503 responses instead of immediately retrying.
+- Requests using `--passthrough-auth` leave the local account health history unchanged.
 
 Run Codex through the gateway (CLI fallback disabled):
 
@@ -146,7 +153,11 @@ Disable routing:
 cao gateway disable
 ```
 
-Enabling installs a wrapper at `~/.local/bin/codex` and backs up `~/.codex/config.toml`. An existing non-CAO executable or link is left alone. If you edit the config while routing is active, disabling saves a separate `config.toml.cao-edits-*` copy and prints its path before restoring the original. Reapply any edits you want to keep. These two installation paths are user-wide even with `--data-dir`.
+Enabling installs a wrapper at `~/.local/bin/codex` and backs up `~/.codex/config.toml`. These paths are user-wide even with `--data-dir`. CAO leaves an existing non-CAO executable or link alone. It edits the root `model_provider` and the `[model_providers.openai]` table while preserving profiles, comments and multiline text. If an inline table or dotted key conflicts with that table, enabling stops without changing the configuration.
+
+If you edit the configuration or wrapper while routing is active, run `cao gateway disable` before enabling again. Disabling saves edits to adjacent `*.cao-edits-*` files and prints their paths. Reapply any edits you want to keep. Keep `config.toml.cao.bak` and `config.toml.cao.state` together. If the backup fails its integrity check, CAO stops before restoring it. Older backups without a stored fingerprint cannot be verified.
+
+On macOS, normal shutdown, including SIGINT, SIGTERM and SIGHUP, restores the previous app environment value if it still matches the one CAO set.
 
 ## How It Works
 
@@ -182,7 +193,7 @@ Treat the data directory and its backups as private. Never attach `auth.json` to
   <account>/config.toml
 ```
 
-Use `cao --data-dir <path> status` to inspect a separate data directory. The same global option applies to account commands and gateway settings.
+Use `cao --data-dir <path> status` to inspect a separate data directory. The same global option applies to account commands and gateway settings. Concurrent local writers serialize registry and status changes. CAO keeps a private `*.corrupt-*` copy of each distinct damaged metadata file. Inspect the copy before repairing the original.
 
 ## Snapshot Import (Optional)
 
@@ -205,7 +216,7 @@ npm run check
 
 ## Notes
 
-- Fallback captures output and may look like a non-TTY to Codex. Use `--no-fallback` if you want a pure TTY session.
+- Fallback examines recent standard error from a failed child process. Standard output never triggers a retry. Piped output may look like a non-TTY to Codex. Use `--no-fallback` if you want a pure TTY session.
 - CLI fallback can repeat work that a previous invocation already performed. Use `--no-fallback` for commands with side effects. A signal or an unrelated error such as a timeout stops the run.
 
 ## Changelog

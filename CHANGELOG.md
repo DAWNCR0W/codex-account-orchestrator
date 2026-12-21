@@ -10,17 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Adopted TypeScript 6.0.3 and Node types 25.9.1 from dependency PRs #13 and #15. The supported Node.js minimum is 20, matching Commander 14.
-- Added Node 24 coverage, stricter type checks and an installation check for both CLI aliases.
+- Added Node 24 coverage, stricter type checks and an installation check for both CLI aliases. Builds clear stale output and the package check compares the tarball against the TypeScript sources.
 - Shareable JSON reports omit IDs, paths and raw errors. Local `status --json` retains those fields. Doctor totals now count accounts by worst severity.
 - Restricted gateway binding to loopback. Remote URLs require HTTPS. Redirects, raw request capture and ID-token retries are disabled. Request bodies default to a 64 MiB limit.
 
 ### Fixed
 
-- Preserved account history on repeated registration, validated imports before overwrites and replaced state files atomically.
+- Serialized local registry and status updates across processes. Preserved history on repeated registration and validated imports before overwrites.
+- Protected account directories from writes through symbolic links and collisions on case-insensitive filesystems.
+- Made doctor report damaged metadata with exit code 2 and `invalidFiles`. Kept usable records and deduplicated backups of corrupt files.
 - Kept JSON output valid for empty registries and returned clear errors for incompatible options and invalid values.
-- Prevented CLI replays on unrelated errors or signals, bounded output history and preserved child output and exit status.
+- Forwarded interruptions to child processes, bounded output history and prevented CLI retries triggered by standard output. Rejected blank account selections and incomplete login results.
 - Applied gateway settings from the selected data directory, restored saved cooldowns and delayed startup side effects until the listener binds.
-- Protected existing Codex executables, restored configuration on disable and retained intervening edits in a separate file.
+- Rejected malformed saved gateway settings and upstream URLs pointing at the listener. Preserved local account history during gateway wrapper and passthrough requests.
+- Updated TOML settings without disturbing quoted keys, comments or multiline strings. Checked backups before restoration, saved local wrapper and config edits on disable, and restored the macOS app environment on terminal hangup.
+- Limited transient HTTP retries to GET, HEAD and OPTIONS. Preserved `Retry-After` and 304 cache headers, capped error bodies and closed idle streams.
 - Corrected compressed response headers, canceled stalled streams on disconnect and applied timeouts while reading upstream errors.
 
 ## [1.4.2] - 2026-02-06

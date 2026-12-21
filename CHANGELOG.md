@@ -5,15 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.2.0] - 2026-12-21
+
+See the [v2.2.0 release notes](https://github.com/DAWNCR0W/codex-account-orchestrator/blob/v2.2.0/docs/releases/v2.2.0.md).
 
 ### Added
 
-- Added explicitly configured remote gateway mode with private-network binding, bearer client authentication, IP allowlists, connection limits, and authenticated monitoring endpoints.
-- Added systemd user service management and Codex client provider/profile commands with backup and rollback support.
-- Clarified read-only saved usage reporting with observation states, independent window sample counts, percentage-point differences, and N/A handling.
+- `cao gateway start --balanced` compares each available account's highest usage percentage across its Codex windows and chooses the lowest of those values. Refresh and timeout settings control usage lookups.
+- Remote gateways support private or loopback addresses, client authentication, IP allowlists, connection limits and authenticated monitoring endpoints. `cao gateway auth` manages client credentials.
+- `cao service` manages a Linux systemd user service. `cao client` manages Codex providers and profiles with backup and rollback support.
+- `cao gateway status --json` reports saved settings and local account state.
 
-- Added opt-in Balanced gateway account selection. Balanced mode uses live Codex usage windows, persists observation and reset metadata, and selects the available account with the lowest constrained-window usage.
+### Changed
+
+- `cao gateway status` now labels saved observations and separates short and weekly windows. Each window shows its own sample count and percentage-point spread, with `N/A` when there are too few current samples to compare.
 
 ## [2.1.0] - 2026-12-21
 

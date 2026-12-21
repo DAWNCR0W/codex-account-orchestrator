@@ -105,7 +105,7 @@ cao status --report json   # JSON 보고서
 
 ### 원격 게이트웨이와 서비스 관리
 
-원격 모드는 명시적으로 활성화해야 하며 private network 바인딩과 클라이언트 인증이 필요합니다.
+원격 모드는 사설망 또는 루프백 주소와 클라이언트 인증이 필요합니다. 원격 연결에는 암호화된 사설망이나 TLS 프록시를 사용하세요. 아래 예시의 주소는 실제 환경에 맞게 바꾸세요. 첫 명령은 저장된 설정에서 원격 모드를 켜고 두 번째 명령은 게이트웨이를 실행합니다.
 
 ```bash
 cao gateway auth add mac --ips 100.101.102.3
@@ -120,6 +120,7 @@ cao client test dev2
 ```
 
 자세한 내용은 [아키텍처](docs/architecture.md), [원격 게이트웨이](docs/remote-gateway.md), [보안](docs/security.md) 문서를 참고하세요.
+
 ### Balanced 모드
 
 Balanced 모드는 `--balanced`로 활성화하며, 옵션을 생략하면 기존 계정 선택 동작이 그대로 유지됩니다.
@@ -138,14 +139,16 @@ cao gateway start --balanced --usage-refresh-ms 30000
 cao gateway start --balanced --codex /path/to/real/codex
 ```
 
-서버에서 원격으로 사용할 때는 loopback 리스너 앞에 인증된 리버스프록시를 두어 사용하세요. CAO 게이트웨이 자체는 loopback 전용이며, 원격 서비스 관리와 Tailscale 전용 접근 제어는 별도의 사항입니다.
+### 로컬 게이트웨이
+
+게이트웨이는 저장된 설정으로 시작합니다. 새 데이터 디렉터리에서는 기본적으로 루프백 주소만 사용합니다.
 
 ```bash
 cao gateway start
 cao run --gateway
 ```
 
-macOS에서는 `cao gateway start`가 `launchctl`로 `OPENAI_BASE_URL`도 함께 export 합니다. (Dock/Finder로 켠 Codex 앱도 게이트웨이를 타게 하려는 목적입니다.) 필요하면 아래로 끌 수 있습니다:
+macOS의 로컬 모드에서는 Dock이나 Finder에서 실행한 Codex 앱도 게이트웨이를 사용하도록 `cao gateway start`가 `launchctl`로 `OPENAI_BASE_URL`을 설정합니다. 이 동작은 아래 옵션으로 끌 수 있습니다.
 
 ```bash
 cao gateway start --no-app-env

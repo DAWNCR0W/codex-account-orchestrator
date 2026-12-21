@@ -148,7 +148,7 @@ The local gateway listens on `127.0.0.1:4319` by default. It has no client authe
 
 ### Remote gateway and service management
 
-Remote operation requires client authentication and a private or loopback address. Replace the example addresses with your own. The first command enables remote mode in the saved settings. The second runs the gateway in the foreground.
+Remote operation requires client authentication and a private or loopback address. Use an encrypted private network or a TLS proxy for remote connections. Replace the example addresses with your own. The first command enables remote mode in the saved settings. The second runs the gateway in the foreground.
 
 ```bash
 cao gateway auth add mac --ips 100.101.102.3
@@ -165,10 +165,6 @@ cao client test dev2
 ```
 
 See [the architecture](docs/architecture.md), [remote gateway guide](docs/remote-gateway.md), [service management](docs/service-management.md), [client configuration](docs/client-configuration.md), [security model](docs/security.md), [migration guide](docs/migration.md), and [troubleshooting](docs/troubleshooting.md).
-
-### Local gateway
-
-Start the gateway using the saved settings. A fresh data directory defaults to loopback.
 
 ### Balanced mode
 
@@ -190,9 +186,9 @@ cao gateway start --balanced --usage-refresh-ms 30000
 cao gateway start --balanced --codex /path/to/real/codex
 ```
 
-For remote server use, place an authenticated reverse proxy in front of the loopback listener. The CAO gateway itself remains loopback-only; remote service management and Tailscale-specific access control are separate concerns.
+### Local gateway
 
-Start the gateway:
+Start the gateway using the saved settings. A fresh data directory defaults to loopback.
 
 ```bash
 cao gateway start

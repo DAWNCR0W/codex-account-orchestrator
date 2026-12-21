@@ -5,14 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.0.0] - 2026-12-21
+
+See the [release notes and upgrade guidance](https://github.com/DAWNCR0W/codex-account-orchestrator/blob/v2.0.0/docs/releases/v2.0.0.md).
+
+### Breaking changes
+
+- Raised the minimum supported Node.js version from 18 to 20 to match Commander 14.
+- Removed account and organization IDs, local paths and raw errors from `cao status --report json`. Local scripts that need these fields can read the top-level array from `cao status --json`.
+- Changed doctor totals to count each account once at its highest severity. Use `issues` to count individual findings and `invalidFiles` to identify damaged metadata.
+- Restricted gateway listeners to loopback addresses. Remote upstreams require HTTPS and the gateway rejects redirects.
+- Rejected unknown CLI options and incompatible flags. Pass Codex flags after `--` and use health thresholds with `--doctor`.
+
+### Added
+
+- Added `--max-request-bytes` to `cao gateway start` with a default request body limit of 64 MiB.
+- Added support for `HEAD /health` on the local gateway.
+- Added `--override-auth` to restore default gateway behavior when passthrough mode was saved.
 
 ### Changed
 
-- Adopted TypeScript 6.0.3 and Node types 25.9.1 from dependency PRs #13 and #15. The supported Node.js minimum is 20, matching Commander 14.
+- Adopted TypeScript 6.0.3 and Node types 25.9.1 from dependency PRs #13 and #15.
 - Added Node 24 coverage, stricter type checks and an installation check for both CLI aliases. Builds clear stale output and the package check compares the tarball against the TypeScript sources.
-- Shareable JSON reports omit IDs, paths and raw errors. Local `status --json` retains those fields. Doctor totals now count accounts by worst severity.
-- Restricted gateway binding to loopback. Remote URLs require HTTPS. Redirects, raw request capture and ID-token retries are disabled. Request bodies default to a 64 MiB limit.
+- Disabled raw request body logging, body capture and ID-token retries. Gateway diagnostics show header names and request size.
+- Made `cao gateway enable` and `cao run --gateway` use the saved listener for the selected data directory by default.
 
 ### Fixed
 

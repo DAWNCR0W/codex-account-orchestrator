@@ -1,0 +1,107 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { tempDir, runCli } = require('./helpers');
+const { addAccount, removeAccount, setDefaultAccount } = require('../dist/account_manager');
+const { loadRegistry } = require('../dist/registry_store');
+const { getAccountStatus, updateAccountStatus } = require('../dist/account_status_store');
+const { writeFileAtomic } = require('../dist/local_files');
+const { AccountPool } = require('../dist/gateway/account_pool');
+
+test('registries are isolated and remove --keep-files preserves local data', (t) => {
+  const first = tempDir(t);
+  const other = tempDir(t);
+  addAccount(first, 'alpha');
+  addAccount(other, 'gamma');
+  addAccount(first, 'beta');
+  setDefaultAccount(first, 'beta');
+  removeAccount(first, 'beta', false);
+  assert.deepEqual(loadRegistry(first), { accounts: ['alpha'], default_account: 'alpha' });
+  assert.deepEqual(loadRegistry(other), { accounts: ['gamma'], default_account: 'gamma' });
+  assert.ok(fs.existsSync(path.join(first, 'beta', 'config.toml')));
+  assert.equal(getAccountStatus(first, 'beta'), undefined);
+});
+
+test('re-registering accounts preserves history even for object property names', (t) => {
+  const dir = tempDir(t);
+  for (const name of ['alpha', '__proto__', 'constructor']) {
+    assert.equal(getAccountStatus(dir, name), undefined);
+    addAccount(dir, name);
+    updateAccountStatus(dir, name, () => ({ consecutiveFailures: 3, lastQuotaAtMs: 1e20 }));
+    addAccount(dir, name);
+    const status = getAccountStatus(dir, name);
+    assert.equal(status.consecutiveFailures, 3);
+    assert.equal(status.lastQuotaAtMs, undefined);
+  }
+  assert.deepEqual(loadRegistry(dir).accounts, ['alpha', '__proto__', 'constructor']);
+});
+
+test('non-object registry input is backed up before it is replaced', (t) => {
+  const dir = tempDir(t);
+  fs.writeFileSync(path.join(dir, 'registry.json'), 'null');
+  const result = runCli(dir, ['add', 'alpha', '--no-login']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /backed up/);
+  const backup = fs.readdirSync(dir).find((file) => file.startsWith('registry.json.corrupt-'));
+  assert.equal(fs.readFileSync(path.join(dir, backup), 'utf8'), 'null');
+  assert.deepEqual(loadRegistry(dir).accounts, ['alpha']);
+});
+
+test('atomic writes leave no staging files after a failed replacement', (t) => {
+  const dir = tempDir(t);
+  const target = path.join(dir, 'existing');
+  fs.mkdirSync(target);
+  assert.throws(() => writeFileAtomic(target, 'new data'));
+  assert.deepEqual(fs.readdirSync(dir), ['existing']);
+  assert.ok(fs.statSync(target).isDirectory());
+});
+
+test('invalid snapshots never replace existing data or register new accounts', (t) => {
+  const dir = tempDir(t);
+  const source = path.join(dir, 'input');
+  fs.mkdirSync(source);
+  const args = ['import', 'codex-auth', '--source', source];
+  const fixture = JSON.stringify({ tokens: { access_token: 'fixture' } });
+  fs.writeFileSync(path.join(source, 'alpha.json'), fixture);
+  assert.equal(runCli(dir, args).status, 0);
+  updateAccountStatus(dir, 'alpha', () => ({ consecutiveFailures: 4 }));
+  assert.match(runCli(dir, args).stdout, /skipped: 1/);
+  const target = path.join(dir, 'alpha', 'auth.json');
+  const original = fs.readFileSync(target, 'utf8');
+  fs.writeFileSync(path.join(source, 'alpha.json'), 'null');
+  fs.writeFileSync(path.join(source, 'bad.json'), 'DO_NOT_ECHO');
+  fs.writeFileSync(path.join(source, 'other.json'), '{"tokens":{"access_token":1}}');
+  const result = runCli(dir, [...args, '--overwrite']);
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /errors: 3/);
+  assert.doesNotMatch(result.stderr, /DO_NOT_ECHO/);
+  assert.equal(fs.readFileSync(target, 'utf8'), original);
+  assert.equal(getAccountStatus(dir, 'alpha').consecutiveFailures, 4);
+  assert.deepEqual(loadRegistry(dir).accounts, ['alpha']);
+  if (process.platform !== 'win32') {
+    for (const file of ['registry.json', 'account_status.json', 'alpha', 'alpha/auth.json', 'alpha/config.toml']) {
+      assert.equal(fs.statSync(path.join(dir, file)).mode & 0o077, 0, file);
+    }
+  }
+});
+
+test('gateway status respects stored cooldowns and skips malformed accounts', (t) => {
+  const dir = tempDir(t);
+  addAccount(dir, 'alpha');
+  addAccount(dir, 'bad');
+  fs.writeFileSync(path.join(dir, 'alpha', 'auth.json'), JSON.stringify({
+    tokens: { access_token: 'fixture', refresh_token: 'fixture' }
+  }));
+  fs.writeFileSync(path.join(dir, 'bad', 'auth.json'), 'null');
+  const until = Date.now() + 60000;
+  updateAccountStatus(dir, 'alpha', () => ({ cooldownUntilMs: until, consecutiveFailures: 2 }));
+  const pool = AccountPool.loadFromRegistry(dir);
+  assert.equal(pool.getAccounts().length, 1);
+  assert.equal(pool.getAccounts()[0].cooldownUntilMs, until);
+  assert.equal(pool.getAccounts()[0].consecutiveFailures, 2);
+  assert.equal(pool.pickNextAvailable(new Set()), undefined);
+  const result = runCli(dir, ['gateway', 'status']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /alpha \(cooldown/);
+});

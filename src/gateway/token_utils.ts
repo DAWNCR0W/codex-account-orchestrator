@@ -33,7 +33,8 @@ export function parseJwtExpiry(token: string): number | undefined {
     return undefined;
   }
 
-  return payload.exp * 1000;
+  const expiresAtMs = payload.exp * 1000;
+  return Number.isFinite(new Date(expiresAtMs).getTime()) ? expiresAtMs : undefined;
 }
 
 export function parseJwtSessionId(token: string): string | undefined {
@@ -99,12 +100,13 @@ function parseOrganizationId(token: string): string | undefined {
     return undefined;
   }
 
-  const defaultOrg = organizations.find((org) => org.is_default);
-  return defaultOrg?.id ?? organizations[0]?.id;
+  const defaultOrg = organizations.find((org) => org?.is_default);
+  const id = defaultOrg?.id ?? organizations[0]?.id;
+  return typeof id === "string" ? id : undefined;
 }
 
 export function isTokenFresh(expiresAtMs: number | undefined, bufferSeconds: number): boolean {
-  if (!expiresAtMs) {
+  if (expiresAtMs === undefined) {
     return true;
   }
 

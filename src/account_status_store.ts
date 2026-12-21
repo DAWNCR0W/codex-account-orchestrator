@@ -1,6 +1,4 @@
-import fs from "fs";
-import path from "path";
-
+import { isRecord, readMetadata, writeJsonFile } from "./local_files";
 import { getAccountStatusPath } from "./paths";
 
 export interface AccountStatus {
@@ -16,12 +14,8 @@ export interface AccountStatusRegistry {
   statuses: Record<string, AccountStatus>;
 }
 
-function createEmptyRegistry(): AccountStatusRegistry {
-  return { statuses: {} };
-}
-
 function sanitizeTimestamp(value: unknown): number | undefined {
-  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+  if (typeof value !== "number" || value < 1 || !Number.isFinite(new Date(value).getTime())) {
     return undefined;
   }
 
@@ -61,18 +55,15 @@ function sanitizeStatus(status: AccountStatus | undefined): AccountStatus {
   };
 }
 
-function normalizeStatuses(
-  statuses: Record<string, AccountStatus> | undefined
-): Record<string, AccountStatus> {
-  if (!statuses || typeof statuses !== "object") {
-    return {};
+function normalizeStatuses(statuses: unknown): Record<string, AccountStatus> {
+  const normalized: Record<string, AccountStatus> = Object.create(null);
+  if (!isRecord(statuses)) {
+    return normalized;
   }
-
-  const normalized: Record<string, AccountStatus> = {};
 
   for (const [name, status] of Object.entries(statuses)) {
     const trimmedName = name.trim();
-    if (!trimmedName) {
+    if (!trimmedName || !isRecord(status)) {
       continue;
     }
 
@@ -87,25 +78,8 @@ function normalizeStatuses(
  * invalid, a safe empty registry is returned.
  */
 export function loadAccountStatusRegistry(baseDir: string): AccountStatusRegistry {
-  const statusPath = getAccountStatusPath(baseDir);
-
-  if (!fs.existsSync(statusPath)) {
-    return createEmptyRegistry();
-  }
-
-  const raw = fs.readFileSync(statusPath, "utf8");
-
-  try {
-    const parsed = JSON.parse(raw) as AccountStatusRegistry;
-    return { statuses: normalizeStatuses(parsed.statuses) };
-  } catch {
-    const backupPath = `${statusPath}.corrupt-${Date.now()}`;
-    fs.writeFileSync(backupPath, raw, "utf8");
-    process.stderr.write(
-      `Warning: account status file was invalid and has been backed up to ${backupPath}.\n`
-    );
-    return createEmptyRegistry();
-  }
+  const parsed = readMetadata(getAccountStatusPath(baseDir));
+  return { statuses: normalizeStatuses(parsed.statuses) };
 }
 
 export function loadAccountStatuses(baseDir: string): Record<string, AccountStatus> {
@@ -114,15 +88,7 @@ export function loadAccountStatuses(baseDir: string): Record<string, AccountStat
 }
 
 function saveAccountStatusRegistry(baseDir: string, registry: AccountStatusRegistry): void {
-  const statusPath = getAccountStatusPath(baseDir);
-  const dir = path.dirname(statusPath);
-
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-
-  const payload = JSON.stringify(registry, null, 2) + "\n";
-  fs.writeFileSync(statusPath, payload, "utf8");
+  writeJsonFile(getAccountStatusPath(baseDir), registry);
 }
 
 export function getAccountStatus(baseDir: string, accountName: string): AccountStatus | undefined {

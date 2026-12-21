@@ -39,14 +39,14 @@ export function evaluateAccountHealth(
       account: inspection.name,
       severity: "error",
       code: "not_logged_in",
-      message: "No auth.json found for this account."
+      message: "Missing or invalid auth.json for this account."
     });
     return issues;
   }
 
   const expiresAtMs = inspection.tokenDetails?.expiresAtMs;
 
-  if (!expiresAtMs) {
+  if (expiresAtMs === undefined) {
     issues.push({
       account: inspection.name,
       severity: "warn",

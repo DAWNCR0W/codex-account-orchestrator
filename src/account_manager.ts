@@ -22,7 +22,7 @@ export function validateAccountName(name: string): string {
 
 export function ensureBaseDir(baseDir: string): void {
   if (!fs.existsSync(baseDir)) {
-    fs.mkdirSync(baseDir, { recursive: true });
+    fs.mkdirSync(baseDir, { recursive: true, mode: 0o700 });
   }
 }
 
@@ -30,7 +30,7 @@ export function ensureAccountDir(baseDir: string, accountName: string): string {
   const accountDir = getAccountDir(baseDir, accountName);
 
   if (!fs.existsSync(accountDir)) {
-    fs.mkdirSync(accountDir, { recursive: true });
+    fs.mkdirSync(accountDir, { recursive: true, mode: 0o700 });
   }
 
   return accountDir;
@@ -40,7 +40,7 @@ export function ensureAccountConfig(accountDir: string): void {
   const configPath = path.join(accountDir, "config.toml");
 
   if (!fs.existsSync(configPath)) {
-    fs.writeFileSync(configPath, DEFAULT_CONFIG_TOML, "utf8");
+    fs.writeFileSync(configPath, DEFAULT_CONFIG_TOML, { flag: "wx", mode: 0o600 });
   }
 }
 
@@ -60,7 +60,7 @@ export function addAccount(baseDir: string, accountName: string): Registry {
     registry.default_account = normalizedName;
   }
 
-  updateAccountStatus(baseDir, normalizedName, () => ({}));
+  updateAccountStatus(baseDir, normalizedName, (previous) => previous);
   saveRegistry(baseDir, registry);
 
   return registry;

@@ -5,6 +5,8 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { createInterface } from "readline/promises";
+import { isAccountFile } from "./account_file";
+import { writeJsonFile } from "./local_files";
 import {
   addAccount,
   ensureAccountConfig,
@@ -366,8 +368,10 @@ importCommand
       return;
     }
 
-    const entries = fs.readdirSync(sourceDir);
-    const snapshotFiles = entries.filter((entry) => entry.endsWith(".json"));
+    const snapshotFiles = fs.readdirSync(sourceDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+      .map((entry) => entry.name)
+      .sort();
 
     if (snapshotFiles.length === 0) {
       process.stdout.write(`No snapshot files found in ${sourceDir}.\n`);
@@ -375,7 +379,6 @@ importCommand
     }
 
     const importedNames: string[] = [];
-    let importedCount = 0;
     let skippedCount = 0;
     let errorCount = 0;
 
@@ -398,17 +401,19 @@ importCommand
 
       try {
         parsed = JSON.parse(fs.readFileSync(sourcePath, "utf8")) as unknown;
-      } catch (error) {
-        process.stderr.write(
-          `Skipping snapshot '${fileName}': invalid JSON (${(error as Error).message}).\n`
-        );
+      } catch {
+        process.stderr.write(`Skipping snapshot '${fileName}': unreadable or invalid JSON.\n`);
         errorCount += 1;
         continue;
       }
 
-      addAccount(baseDir, normalizedName);
+      if (!isAccountFile(parsed)) {
+        process.stderr.write(`Skipping snapshot '${fileName}': invalid account data.\n`);
+        errorCount += 1;
+        continue;
+      }
+
       const accountDir = getAccountDir(baseDir, normalizedName);
-      ensureAccountConfig(accountDir);
       const authPath = getAuthFilePath(accountDir);
 
       if (fs.existsSync(authPath) && !options.overwrite) {
@@ -416,10 +421,9 @@ importCommand
         continue;
       }
 
-      fs.writeFileSync(authPath, JSON.stringify(parsed, null, 2) + "\n", "utf8");
+      writeJsonFile(authPath, parsed);
+      addAccount(baseDir, normalizedName);
       importedNames.push(normalizedName);
-      importedCount += 1;
-
     }
 
     const activeName =
@@ -437,21 +441,26 @@ importCommand
           setDefaultAccount(baseDir, normalizedActive);
           process.stdout.write(`Default account set to: ${normalizedActive}\n`);
         } else {
+          errorCount += 1;
           process.stderr.write(
             `Requested default '${normalizedActive}' not found in imported accounts.\n`
           );
         }
       } catch (error) {
+        errorCount += 1;
         process.stderr.write(
-          `Unable to set default account '${activeName}': ${(error as Error).message}\n`
+          `Unable to set default account: ${(error as Error).message}\n`
         );
       }
     }
 
     process.stdout.write(
-      `Import complete. Imported: ${importedCount}, skipped: ${skippedCount}, errors: ${errorCount}.\n`
+      `Import complete. Imported: ${importedNames.length}, skipped: ${skippedCount}, errors: ${errorCount}.\n`
     );
 
+    if (errorCount > 0) {
+      process.exitCode = 1;
+    }
     if (importedNames.length > 0) {
       process.stdout.write(`Imported accounts: ${importedNames.join(", ")}\n`);
     }

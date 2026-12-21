@@ -1,21 +1,12 @@
 import fs from "fs";
 import path from "path";
 
-import { loadAccountStatuses, type AccountStatus } from "./account_status_store";
+import { isAccountFile } from "./account_file";
+import { loadAccountStatusRegistry, type AccountStatus } from "./account_status_store";
 import { getAccountDir } from "./paths";
 import { AUTH_FILE_NAME } from "./constants";
 import { loadRegistry } from "./registry_store";
 import { deriveTokenDetails, type TokenDetails } from "./gateway/token_utils";
-
-interface AccountTokensFile {
-  tokens?: {
-    access_token?: string;
-    refresh_token?: string;
-    id_token?: string;
-    account_id?: string;
-  };
-  last_refresh?: string;
-}
 
 export interface AccountInspection {
   name: string;
@@ -50,29 +41,26 @@ function loadAuthInspection(accountDir: string): {
     return { loggedIn: false };
   }
 
-  let parsed: AccountTokensFile;
+  let parsed: unknown;
 
   try {
     const raw = fs.readFileSync(authFilePath, "utf8");
-    parsed = JSON.parse(raw) as AccountTokensFile;
+    parsed = JSON.parse(raw);
   } catch {
     return { loggedIn: false };
   }
 
-  const accessToken = parsed.tokens?.access_token;
-  const idToken = parsed.tokens?.id_token;
-
-  if (!accessToken || typeof accessToken !== "string") {
+  if (!isAccountFile(parsed)) {
     return { loggedIn: false };
   }
 
-  const tokenDetails = deriveTokenDetails(accessToken, idToken);
+  const tokenDetails = deriveTokenDetails(parsed.tokens.access_token, parsed.tokens.id_token ?? undefined);
   const lastRefreshAtMs = parseLastRefresh(parsed.last_refresh);
 
   return {
     loggedIn: true,
     lastRefreshAtMs,
-    accountId: parsed.tokens?.account_id ?? tokenDetails.chatgptAccountId,
+    accountId: parsed.tokens.account_id ?? tokenDetails.chatgptAccountId,
     tokenDetails
   };
 }
@@ -84,7 +72,7 @@ export function inspectAccounts(baseDir: string): AccountInspection[] {
     return [];
   }
 
-  const statuses = loadAccountStatuses(baseDir);
+  const { statuses } = loadAccountStatusRegistry(baseDir);
   const inspections: AccountInspection[] = [];
 
   for (const name of registry.accounts) {

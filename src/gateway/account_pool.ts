@@ -1,22 +1,13 @@
 import fs from "fs";
 import path from "path";
 
-import { updateAccountStatus } from "../account_status_store";
+import { type AccountFile, isAccountFile } from "../account_file";
+import { loadAccountStatusRegistry, updateAccountStatus } from "../account_status_store";
+import { writeJsonFile } from "../local_files";
 import { getAccountDir } from "../paths";
 import { loadRegistry } from "../registry_store";
 import { getAccountOrder } from "../account_manager";
 import { TokenPair, deriveTokenDetails, isTokenFresh } from "./token_utils";
-
-interface AccountTokensFile {
-  OPENAI_API_KEY?: string | null;
-  tokens?: {
-    access_token?: string;
-    refresh_token?: string;
-    id_token?: string;
-    account_id?: string;
-  };
-  last_refresh?: string;
-}
 
 export interface AccountState {
   name: string;
@@ -40,6 +31,7 @@ export class AccountPool {
   static loadFromRegistry(baseDir: string): AccountPool {
     const registry = loadRegistry(baseDir);
     const orderedAccounts = getAccountOrder(registry);
+    const { statuses } = loadAccountStatusRegistry(baseDir);
     const accounts: AccountState[] = [];
 
     for (const name of orderedAccounts) {
@@ -54,8 +46,9 @@ export class AccountPool {
         name,
         accountDir,
         tokens,
-        cooldownUntilMs: 0,
-        consecutiveFailures: 0
+        cooldownUntilMs: statuses[name]?.cooldownUntilMs ?? 0,
+        consecutiveFailures: statuses[name]?.consecutiveFailures ?? 0,
+        lastError: statuses[name]?.lastError
       });
     }
 
@@ -161,8 +154,8 @@ export class AccountPool {
   }
 
   updateTokens(account: AccountState, tokens: TokenPair): void {
-    account.tokens = tokens;
     persistTokens(account.accountDir, tokens);
+    account.tokens = tokens;
 
     updateAccountStatus(this.baseDir, account.name, (previous) => ({
       ...previous,
@@ -185,29 +178,30 @@ function loadTokens(accountDir: string): TokenPair | undefined {
     return undefined;
   }
 
-  const raw = fs.readFileSync(authPath, "utf8");
-  let data: AccountTokensFile;
+  let data: unknown;
 
   try {
-    data = JSON.parse(raw) as AccountTokensFile;
-  } catch (error) {
+    data = JSON.parse(fs.readFileSync(authPath, "utf8"));
+  } catch {
     process.stderr.write(
       `Warning: auth.json for ${accountDir} is invalid and will be skipped.\n`
     );
     return undefined;
   }
-  const tokens = data.tokens ?? {};
-
-  if (!tokens.access_token || !tokens.refresh_token) {
+  if (!isAccountFile(data)) {
+    return undefined;
+  }
+  const tokens = data.tokens;
+  if (!tokens.refresh_token?.trim()) {
     return undefined;
   }
 
-  const details = deriveTokenDetails(tokens.access_token, tokens.id_token);
+  const details = deriveTokenDetails(tokens.access_token, tokens.id_token ?? undefined);
 
   return {
     accessToken: tokens.access_token,
     refreshToken: tokens.refresh_token,
-    idToken: tokens.id_token,
+    idToken: tokens.id_token ?? undefined,
     accountId: tokens.account_id ?? details.chatgptAccountId,
     ...details
   };
@@ -215,7 +209,7 @@ function loadTokens(accountDir: string): TokenPair | undefined {
 
 function persistTokens(accountDir: string, tokens: TokenPair): void {
   const authPath = path.join(accountDir, "auth.json");
-  const data: AccountTokensFile = {
+  const data: AccountFile = {
     OPENAI_API_KEY: null,
     tokens: {
       access_token: tokens.accessToken,
@@ -226,5 +220,5 @@ function persistTokens(accountDir: string, tokens: TokenPair): void {
     last_refresh: new Date().toISOString()
   };
 
-  fs.writeFileSync(authPath, JSON.stringify(data, null, 2) + "\n", "utf8");
+  writeJsonFile(authPath, data);
 }

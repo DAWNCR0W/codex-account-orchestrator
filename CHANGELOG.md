@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Added explicitly configured remote gateway mode with private-network binding, bearer client authentication, IP allowlists, connection limits, and authenticated monitoring endpoints.
 - Added systemd user service management and Codex client provider/profile commands with backup and rollback support.
+- Clarified read-only saved usage reporting with observation states, independent window sample counts, percentage-point differences, and N/A handling.
+
+- Added opt-in Balanced gateway account selection. Balanced mode uses live Codex usage windows, persists observation and reset metadata, and selects the available account with the lowest constrained-window usage.
 
 ## [2.1.0] - 2026-12-21
 

@@ -13,6 +13,30 @@ export interface UsageWindow {
   resetsAt: number | null;
 }
 
+export interface UsageSample {
+  windows: UsageWindow[];
+  observedAtMs: number;
+}
+
+export function usagePercent(sample: UsageSample | undefined): number | undefined {
+  if (!sample || sample.windows.length === 0) return undefined;
+  // Balance the most constrained window so a short window cannot hide weekly exhaustion.
+  return Math.max(...sample.windows.map((window) => window.usedPercent));
+}
+
+export function remainingPercent(sample: UsageSample | undefined): number | undefined {
+  const used = usagePercent(sample);
+  return used === undefined ? undefined : 100 - used;
+}
+
+export function usageSpread(samples: Array<UsageSample | undefined>): number | undefined {
+  const percentages = samples
+    .map(usagePercent)
+    .filter((percent): percent is number => percent !== undefined);
+  if (percentages.length === 0) return undefined;
+  return Math.max(...percentages) - Math.min(...percentages);
+}
+
 export type UsageResult =
   | { status: "ok"; windows: UsageWindow[] }
   | { status: "not-signed-in" | "unavailable" | "timeout" | "codex-unavailable" | "invalid-profile" };

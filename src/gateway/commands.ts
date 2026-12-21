@@ -9,6 +9,7 @@ import { integerInRange } from "../cli_values";
 import { withMetadataLock } from "../metadata_lock";
 import { getBaseDir } from "../paths";
 import { formatTimestampWithRelative } from "../status_output";
+import { buildSavedUsageReport, DEFAULT_STALE_AFTER_MS, renderSavedUsageReport } from "../usage_output";
 import { disableGatewayConfig, enableGatewayConfig, getCodexConfigPath } from "./codex_config";
 import { AccountPool } from "./account_pool";
 import {
@@ -56,6 +57,10 @@ export function registerGatewayCommands(program: Command): void {
     .option("--remote", "Enable authenticated remote gateway mode")
     .option("--max-connections <count>", "Maximum concurrent connections", integerInRange(1, 2_147_483_647))
     .option("--trust-forwarded-for", "Trust X-Forwarded-For from the configured reverse proxy")
+    .option("--balanced", "Balance requests using live account usage")
+    .option("--codex <path>", "Codex binary for Balanced usage lookups")
+    .option("--usage-refresh-ms <ms>", "Minimum time between Balanced usage lookups (0 = every request)", nonNegative)
+    .option("--usage-timeout-ms <ms>", "Timeout for each Balanced usage lookup", integerInRange(1000, 2_147_483_647))
     .option("--cooldown-seconds <seconds>", "Cooldown for quota-hit accounts", nonNegative)
     .option("--max-retry-passes <count>", "Max retry passes per request", nonNegative)
     .option("--timeout-ms <ms>", "Upstream response and stream idle timeout in milliseconds", integerInRange(1000, 2_147_483_647))
@@ -213,12 +218,17 @@ export function registerGatewayCommands(program: Command): void {
         }, null, 2) + "\n");
         return;
       }
+      const staleAfterMs = config.usageRefreshMs > 0 ? config.usageRefreshMs : DEFAULT_STALE_AFTER_MS;
+      const usageReport = buildSavedUsageReport(pool.getAccounts(), nowMs, staleAfterMs);
 
+      process.stdout.write("Saved settings:\n");
       process.stdout.write(`Bind: ${config.bindAddress}:${config.port}\n`);
       process.stdout.write(`Upstream: ${config.baseUrl}\n`);
       process.stdout.write(`Remote: ${config.remote ? "yes" : "no"}\n`);
       process.stdout.write(`Clients: ${config.clients.length}\n`);
+      process.stdout.write(`Balanced: ${config.balanced ? "yes" : "no"}\n`);
       process.stdout.write(`Override auth: ${config.overrideAuth ? "yes" : "no"}\n`);
+      process.stdout.write("Verified local file state:\n");
       process.stdout.write(`Accounts: ${pool.getAccounts().length}\n`);
 
       for (const account of pool.getAccounts()) {
@@ -233,6 +243,8 @@ export function registerGatewayCommands(program: Command): void {
           `- ${account.name} (${cooldown}) | token_expires_at: ${tokenExpiry} | last_refresh_at: ${lastRefresh}\n`
         );
       }
+      process.stdout.write("Running gateway state: not verified (local status only)\n");
+      process.stdout.write(renderSavedUsageReport(usageReport));
     });
 
   gateway

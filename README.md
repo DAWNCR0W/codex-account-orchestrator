@@ -17,6 +17,7 @@ CAO focuses on long-running Codex sessions, resilience, and visibility.
 
 - Automatic fallback on quota exhaustion
 - Gateway mode for seamless account switching without session drops
+- Balanced gateway routing based on live account usage
 - Live usage comparisons with reset times and manual account selection
 - Health checks and compact status summaries
 - Shareable Markdown or JSON reports
@@ -168,6 +169,30 @@ See [the architecture](docs/architecture.md), [remote gateway guide](docs/remote
 ### Local gateway
 
 Start the gateway using the saved settings. A fresh data directory defaults to loopback.
+
+### Balanced mode
+
+Balanced mode is opt-in with `--balanced`. Existing account selection behavior is unchanged when the option is omitted.
+
+Balanced mode requires the default Authorization override; it cannot be combined with `--passthrough-auth`.
+
+Balanced mode reads the primary and secondary Codex usage windows for every registered account. It selects the account with the lowest usage in its most constrained window, rather than merely rotating requests evenly. The saved sample retains the window duration, reset time and observation time in `account_status.json`. Accounts without a successful usage lookup retain their previous sample; if no sample exists, account order is used as a tie-breaker.
+
+`cao gateway status` provides a read-only presentation of saved settings, verified local file state, and saved usage observations. It labels running gateway state as unverified, reports short and weekly windows separately, shows observation/reset timestamps and states, and calculates window differences in percentage points only when at least two comparable current samples exist. Missing, stale, expired, partial, and unknown-reset data are shown as `N/A` where appropriate. See [read-only usage reporting](docs/usage-reporting.md).
+
+By default, Balanced mode refreshes usage before every request. Set a positive `--usage-refresh-ms` to reuse samples for that many milliseconds. Each lookup has its own timeout (`--usage-timeout-ms`, default 15000 ms). `--codex` is optional: CAO finds the real Codex executable on `PATH` and skips the CAO gateway shim. If you provide `--codex`, use the real executable path because Balanced mode starts a short-lived app server to read usage.
+
+```bash
+cao gateway start --balanced --save
+# Reuse each usage sample for 30 seconds instead of querying on every request.
+cao gateway start --balanced --usage-refresh-ms 30000
+# Optionally select a specific real Codex executable.
+cao gateway start --balanced --codex /path/to/real/codex
+```
+
+For remote server use, place an authenticated reverse proxy in front of the loopback listener. The CAO gateway itself remains loopback-only; remote service management and Tailscale-specific access control are separate concerns.
+
+Start the gateway:
 
 ```bash
 cao gateway start

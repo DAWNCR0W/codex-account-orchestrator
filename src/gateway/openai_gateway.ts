@@ -66,7 +66,8 @@ export class OpenAiGateway {
       }
       attempts += 1;
 
-      const selected = this.selectAccount(sessionKey, excluded);
+      const selected = await this.selectAccount(sessionKey, excluded);
+      if (clientAbort.signal.aborted) return;
       if (!selected) {
         res.writeHead(429, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: "all_accounts_exhausted" }));
@@ -130,14 +131,23 @@ export class OpenAiGateway {
     res.writeHead(500).end("gateway_exhausted");
   }
 
-  private selectAccount(sessionKey: string, excluded: Set<string>): AccountState | undefined {
-    const sticky = this.pool.getStickyAccount(sessionKey);
+  private async selectAccount(sessionKey: string, excluded: Set<string>): Promise<AccountState | undefined> {
+    if (this.config.balanced) {
+      await this.pool.ensureUsage({
+        codex: this.config.codex,
+        timeoutMs: this.config.usageTimeoutMs
+      }, this.config.usageRefreshMs);
+    }
+
+    const sticky = this.config.balanced ? undefined : this.pool.getStickyAccount(sessionKey);
 
     if (sticky && !excluded.has(sticky.name) && sticky.cooldownUntilMs <= Date.now()) {
       return sticky;
     }
 
-    const picked = this.pool.pickNextAvailable(excluded);
+    const picked = this.config.balanced
+      ? this.pool.pickBalancedAvailable(excluded)
+      : this.pool.pickNextAvailable(excluded);
 
     if (picked) {
       this.pool.assignAccount(sessionKey, picked.name);

@@ -1,0 +1,107 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const fs = require('node:fs');
+const net = require('node:net');
+const path = require('node:path');
+const { cliPath, tempDir, runCli } = require('./helpers');
+const { addAccount } = require('../dist/account_manager');
+const {
+  gatewayClientUrl, loadGatewayConfig, resolveGatewayConfig, saveGatewayConfig, validateBaseUrl
+} = require('../dist/gateway/gateway_config');
+
+async function listen(t) {
+  const server = net.createServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { if (server.listening) server.close(); });
+  return server;
+}
+
+function fixture(t) {
+  const dir = tempDir(t);
+  addAccount(dir, 'alpha');
+  fs.writeFileSync(path.join(dir, 'alpha', 'auth.json'), JSON.stringify({
+    tokens: { access_token: 'fixture', refresh_token: 'fixture' }
+  }));
+  return dir;
+}
+
+test('gateway configuration accepts loopback and normalizes IPv6 client URLs', () => {
+  assert.equal(gatewayClientUrl(resolveGatewayConfig({})), 'http://127.0.0.1:4319');
+  assert.equal(gatewayClientUrl(resolveGatewayConfig({ bindAddress: '::1' })), 'http://[::1]:4319');
+  assert.equal(validateBaseUrl('https://example.test/v1/'), 'https://example.test/v1');
+  assert.equal(validateBaseUrl('http://[::1]:8080'), 'http://[::1]:8080');
+  assert.throws(() => resolveGatewayConfig({ bindAddress: '0.0.0.0' }), /loopback/);
+  for (const bad of ['http://example.test', 'file:///tmp', 'https://example.test/?a=1', 'https://name@example.test', 'bad']) {
+    assert.throws(() => validateBaseUrl(bad));
+  }
+});
+
+test('settings are isolated by --data-dir and run --gateway respects the saved port', (t) => {
+  const dir = fixture(t);
+  saveGatewayConfig({ port: 5291, overrideAuth: false }, dir);
+  const status = runCli(dir, ['gateway', 'status']);
+  assert.match(status.stdout, /Bind: 127.0.0.1:5291/);
+  assert.match(status.stdout, /Override auth: no/);
+  assert.deepEqual(loadGatewayConfig(tempDir(t)), {});
+  for (const [args, url] of [
+    [[], 'http://127.0.0.1:5291'],
+    [['--gateway-url', 'http://localhost:6000'], 'http://localhost:6000']
+  ]) {
+    const result = runCli(dir, ['run', '--gateway', ...args, '--codex', process.execPath,
+      '--', '-p', 'process.env.OPENAI_BASE_URL']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), url);
+  }
+});
+
+test('invalid settings fail before startup or persistence', (t) => {
+  const dir = fixture(t);
+  for (const options of [['--port', '65536'], ['--port', '80x'], ['--timeout-ms', '1'], ['--bind', '::']]) {
+    const result = runCli(dir, ['gateway', 'start', '--no-app-env', '--save', ...options]);
+    assert.equal(result.status, 1, result.stderr);
+    assert.doesNotMatch(result.stdout, /started/);
+    assert.deepEqual(loadGatewayConfig(dir), {});
+  }
+});
+
+test('a busy port never reports success or overwrites previous settings', async (t) => {
+  const dir = fixture(t);
+  const busy = await listen(t);
+  const settings = { port: busy.address().port, cooldownSeconds: 30 };
+  saveGatewayConfig(settings, dir);
+  const result = runCli(dir, ['gateway', 'start', '--save', '--no-app-env', '--cooldown-seconds', '60']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /EADDRINUSE/);
+  assert.doesNotMatch(result.stdout, /started/);
+  assert.deepEqual(loadGatewayConfig(dir), settings);
+});
+
+test('start uses explicit flags over saved values, serves health and stops cleanly',
+  { timeout: 15000, skip: process.platform === 'win32' }, async (t) => {
+    const dir = fixture(t);
+    const reserved = await listen(t);
+    const port = reserved.address().port;
+    await new Promise((resolve) => reserved.close(resolve));
+    saveGatewayConfig({ port, cooldownSeconds: 32, upstreamMaxRetries: 0, overrideAuth: false }, dir);
+    const child = spawn(process.execPath, [cliPath, '--data-dir', dir, 'gateway', 'start',
+      '--no-app-env', '--save', '--cooldown-seconds', '42'], {
+      env: { HOME: dir, PATH: dir }, timeout: 10000, killSignal: 'SIGKILL'
+    });
+    t.after(() => { if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL'); });
+    const closed = once(child, 'close');
+    const [message] = await Promise.race([once(child.stdout, 'data'), closed]);
+    assert.match(String(message), /Gateway started/);
+    const response = await fetch('http://127.0.0.1:' + port + '/health', { signal: AbortSignal.timeout(3000) });
+    assert.deepEqual(await response.json(), { status: 'ok' });
+    const saved = loadGatewayConfig(dir);
+    assert.equal(saved.port, port);
+    assert.equal(saved.cooldownSeconds, 42);
+    assert.equal(saved.upstreamMaxRetries, 0);
+    assert.equal(saved.overrideAuth, false);
+    assert.ok(!fs.existsSync(path.join(dir, '.codex-account-orchestrator')));
+    child.kill('SIGTERM');
+    assert.deepEqual(await closed, [0, null]);
+  });

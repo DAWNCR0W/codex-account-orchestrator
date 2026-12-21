@@ -1,5 +1,6 @@
-import fs from "fs";
-import os from "os";
+import { isIPv4 } from "node:net";
+import { readMetadata, writeJsonFile } from "../local_files";
+import { getBaseDir } from "../paths";
 import path from "path";
 
 export interface GatewayConfig {
@@ -41,42 +42,48 @@ export function resolveGatewayConfig(overrides: Partial<GatewayConfig>): Gateway
   return sanitizeGatewayConfig(merged);
 }
 
-export function getGatewayConfigPath(): string {
-  return path.join(os.homedir(), ".codex-account-orchestrator", "gateway.json");
+export function getGatewayConfigPath(baseDir = getBaseDir()): string {
+  return path.join(baseDir, "gateway.json");
 }
 
-export function loadGatewayConfig(): Partial<GatewayConfig> {
-  const configPath = getGatewayConfigPath();
+export function loadGatewayConfig(baseDir = getBaseDir()): Partial<GatewayConfig> {
+  return readMetadata(getGatewayConfigPath(baseDir));
+}
 
-  if (!fs.existsSync(configPath)) {
-    return {};
-  }
+export function saveGatewayConfig(config: Partial<GatewayConfig>, baseDir = getBaseDir()): void {
+  writeJsonFile(getGatewayConfigPath(baseDir), config);
+}
 
-  const raw = fs.readFileSync(configPath, "utf8");
+function isLoopback(host: string): boolean {
+  return host === "localhost" || host === "::1" || host === "[::1]" ||
+    (isIPv4(host) && host.startsWith("127."));
+}
+
+export function validateBaseUrl(input: string): string {
+  let url: URL;
   try {
-    return JSON.parse(raw) as Partial<GatewayConfig>;
-  } catch (error) {
-    const backupPath = `${configPath}.corrupt-${Date.now()}`;
-    fs.writeFileSync(backupPath, raw, "utf8");
-    process.stderr.write(
-      `Warning: gateway.json was invalid and has been backed up to ${backupPath}.\n`
-    );
-    return {};
+    url = new URL(input);
+  } catch {
+    throw new Error("Invalid gateway URL.");
   }
+  if (url.username || url.password || url.search || url.hash ||
+      (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopback(url.hostname)))) {
+    throw new Error("Expected HTTPS or loopback HTTP without credentials, query or fragment.");
+  }
+  return url.toString().replace(/\/$/, "");
 }
 
-export function saveGatewayConfig(config: Partial<GatewayConfig>): void {
-  const configPath = getGatewayConfigPath();
-  const dir = path.dirname(configPath);
-
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-
-  fs.writeFileSync(configPath, JSON.stringify(config, null, 2) + "\n", "utf8");
+export function gatewayClientUrl(config: GatewayConfig): string {
+  const host = config.bindAddress === "::1" ? "[::1]" : config.bindAddress;
+  return `http://${host}:${config.port}`;
 }
 
 function sanitizeGatewayConfig(config: GatewayConfig): GatewayConfig {
+  // The local listener has no client authentication.
+  const bind = normalizeString(config.bindAddress, DEFAULT_CONFIG.bindAddress);
+  if (!isLoopback(bind)) {
+    throw new Error("Gateway bind address must be a loopback address or localhost.");
+  }
   const safePort = clampInt(config.port, DEFAULT_CONFIG.port, 1, 65_535);
   const safeCooldown = clampInt(config.cooldownSeconds, DEFAULT_CONFIG.cooldownSeconds, 0);
   const safeMaxPasses = clampInt(config.maxRetryPasses, DEFAULT_CONFIG.maxRetryPasses, 0);
@@ -103,9 +110,9 @@ function sanitizeGatewayConfig(config: GatewayConfig): GatewayConfig {
   );
 
   return {
-    bindAddress: normalizeString(config.bindAddress, DEFAULT_CONFIG.bindAddress),
+    bindAddress: bind === "[::1]" ? "::1" : bind,
     port: safePort,
-    baseUrl: normalizeString(config.baseUrl, DEFAULT_CONFIG.baseUrl),
+    baseUrl: validateBaseUrl(normalizeString(config.baseUrl, DEFAULT_CONFIG.baseUrl)),
     oauthClientId: normalizeString(config.oauthClientId, DEFAULT_CONFIG.oauthClientId),
     cooldownSeconds: safeCooldown,
     maxRetryPasses: safeMaxPasses,
@@ -131,16 +138,8 @@ function clampInt(
   value: unknown,
   fallback: number,
   min: number,
-  max?: number
+  max = 2_147_483_647
 ): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    return fallback;
-  }
-
-  const floored = Math.floor(value);
-  if (max !== undefined) {
-    return Math.min(max, Math.max(min, floored));
-  }
-
-  return Math.max(min, floored);
+  const number = typeof value === "number" && Number.isFinite(value) ? value : fallback;
+  return Math.min(max, Math.max(min, Math.floor(number)));
 }

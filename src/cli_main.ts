@@ -3,7 +3,8 @@
 import { Command, InvalidArgumentError } from "commander";
 import { integerInRange } from "./cli_values";
 import { registerStatusCommands } from "./status_command";
-import { formatTimestampWithRelative } from "./status_output";
+import { registerGatewayCommands } from "./gateway/commands";
+import { gatewayClientUrl, loadGatewayConfig, resolveGatewayConfig, validateBaseUrl } from "./gateway/gateway_config";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -24,13 +25,6 @@ import { inspectAccounts, type AccountInspection } from "./account_inspector";
 import { updateAccountStatus } from "./account_status_store";
 import { isCodexLoggedIn, runCodexLogin } from "./codex_auth";
 import { AUTH_FILE_NAME } from "./constants";
-import { disableGatewayConfig, enableGatewayConfig, getCodexConfigPath } from "./gateway/codex_config";
-import { AccountPool } from "./gateway/account_pool";
-import { loadGatewayConfig, resolveGatewayConfig, saveGatewayConfig } from "./gateway/gateway_config";
-import { startGatewayServer } from "./gateway/server";
-import { disableGatewayShim, enableGatewayShim } from "./gateway/codex_shim";
-import type { GatewayConfig } from "./gateway/gateway_config";
-import { applyLaunchctlEnv } from "./gateway/launchctl_env";
 import { getAccountDir, getBaseDir } from "./paths";
 import { loadRegistry } from "./registry_store";
 import { runCodexOnce } from "./process_runner";
@@ -53,25 +47,9 @@ interface RunOptions {
   codex: string;
   fallback: boolean;
   gateway: boolean;
-  gatewayUrl: string;
+  gatewayUrl?: string;
   maxPasses: number;
   retryDelay: number;
-}
-
-interface GatewayStartOptions {
-  bind: string;
-  port: string;
-  baseUrl: string;
-  cooldownSeconds: string;
-  maxRetryPasses: string;
-  timeoutMs: string;
-  upstreamRetries: string;
-  upstreamRetryBaseMs: string;
-  upstreamRetryMaxMs: string;
-  upstreamRetryJitterMs: string;
-  save: boolean;
-  passthroughAuth?: boolean;
-  appEnv: boolean;
 }
 
 const program = new Command();
@@ -331,172 +309,14 @@ program
     process.stdout.write(`Default account: ${registry.default_account ?? "(none)"}\n`);
   });
 
-const gateway = program.command("gateway").description("Manage CAO gateway");
-
-gateway
-  .command("start")
-  .description("Start the local gateway for seamless account switching")
-  .option("--bind <address>", "Bind address", "127.0.0.1")
-  .option("--port <port>", "Port", "4319")
-  .option("--base-url <url>", "Upstream OpenAI base URL", "https://chatgpt.com/backend-api/codex")
-  .option("--cooldown-seconds <seconds>", "Cooldown for quota-hit accounts", "900")
-  .option("--max-retry-passes <count>", "Max retry passes per request", "1")
-  .option("--timeout-ms <ms>", "Request timeout in milliseconds", "120000")
-  .option("--upstream-retries <count>", "Retries for upstream 5xx/network errors", "2")
-  .option("--upstream-retry-base-ms <ms>", "Base delay for upstream retries", "200")
-  .option("--upstream-retry-max-ms <ms>", "Max delay for upstream retries", "2000")
-  .option("--upstream-retry-jitter-ms <ms>", "Jitter for upstream retries", "120")
-  .option("--passthrough-auth", "Do not override Authorization header")
-  .option(
-    "--no-app-env",
-    "Do not export OPENAI_BASE_URL via launchctl for GUI apps (macOS only)"
-  )
-  .option("--save", "Persist options to gateway.json")
-  .action((options: GatewayStartOptions) => {
-    const baseDir = getBaseDir(program.opts().dataDir);
-    ensureBaseDir(baseDir);
-
-    const overrides = buildGatewayOverrides(options);
-    const merged = resolveGatewayConfig({
-      ...loadGatewayConfig(),
-      ...overrides
-    });
-
-    if (options.save) {
-      saveGatewayConfig({
-        bindAddress: merged.bindAddress,
-        port: merged.port,
-        baseUrl: merged.baseUrl,
-        cooldownSeconds: merged.cooldownSeconds,
-        maxRetryPasses: merged.maxRetryPasses,
-        requestTimeoutMs: merged.requestTimeoutMs,
-        upstreamMaxRetries: merged.upstreamMaxRetries,
-        upstreamRetryBaseMs: merged.upstreamRetryBaseMs,
-        upstreamRetryMaxMs: merged.upstreamRetryMaxMs,
-        upstreamRetryJitterMs: merged.upstreamRetryJitterMs,
-        overrideAuth: merged.overrideAuth
-      });
-    }
-
-    const pool = AccountPool.loadFromRegistry(baseDir);
-
-    if (pool.getAccounts().length === 0) {
-      process.stderr.write("No accounts with auth.json were found. Run `cao add` first.\n");
-      process.exitCode = 1;
-      return;
-    }
-
-    const gatewayClientBaseUrl = formatGatewayClientBaseUrl(merged);
-    const shouldExportAppEnv = options.appEnv && process.platform === "darwin";
-    const appEnv = shouldExportAppEnv
-      ? applyLaunchctlEnv("OPENAI_BASE_URL", gatewayClientBaseUrl)
-      : undefined;
-
-    const server = startGatewayServer(pool, merged);
-
-    process.stdout.write(
-      `Gateway started on http://${merged.bindAddress}:${merged.port} (upstream ${merged.baseUrl})\n`
-    );
-    if (appEnv && !appEnv.applied) {
-      process.stderr.write(
-        `Warning: failed to export OPENAI_BASE_URL via launchctl (${appEnv.error ?? "unknown"}).\n`
-      );
-    }
-    if (appEnv?.applied) {
-      process.stdout.write(
-        `Exported OPENAI_BASE_URL for GUI apps via launchctl: ${gatewayClientBaseUrl}\n`
-      );
-      process.stdout.write(
-        "Note: Codex Desktop must be fully quit (Cmd+Q) and relaunched to pick up new env.\n"
-      );
-    }
-
-    let cleanedUp = false;
-    const cleanup = (exitCode: number): void => {
-      if (cleanedUp) {
-        return;
-      }
-      cleanedUp = true;
-
-      if (appEnv) {
-        appEnv.restore();
-      }
-
-      server.close(() => {
-        process.stdout.write("Gateway stopped.\n");
-        process.exit(exitCode);
-      });
-    };
-
-    process.on("SIGINT", () => cleanup(0));
-    process.on("SIGTERM", () => cleanup(0));
-  });
-
-gateway
-  .command("status")
-  .description("Show gateway config and account readiness")
-  .action(() => {
-    const baseDir = getBaseDir(program.opts().dataDir);
-    ensureBaseDir(baseDir);
-    const config = resolveGatewayConfig(loadGatewayConfig());
-    const pool = AccountPool.loadFromRegistry(baseDir);
-    const inspections = inspectAccounts(baseDir);
-    const inspectionsByName = new Map(inspections.map((inspection) => [inspection.name, inspection]));
-    const nowMs = Date.now();
-
-    process.stdout.write(`Bind: ${config.bindAddress}:${config.port}\n`);
-    process.stdout.write(`Upstream: ${config.baseUrl}\n`);
-    process.stdout.write(`Override auth: ${config.overrideAuth ? "yes" : "no"}\n`);
-    process.stdout.write(`Accounts: ${pool.getAccounts().length}\n`);
-
-    for (const account of pool.getAccounts()) {
-      const inspection = inspectionsByName.get(account.name);
-      const cooldown =
-        account.cooldownUntilMs > nowMs
-          ? `cooldown ${Math.ceil((account.cooldownUntilMs - nowMs) / 1000)}s`
-          : "ready";
-      const tokenExpiry = formatTimestampWithRelative(inspection?.tokenDetails?.expiresAtMs, nowMs);
-      const lastRefresh = formatTimestampWithRelative(inspection?.lastRefreshAtMs, nowMs);
-      process.stdout.write(
-        `- ${account.name} (${cooldown}) | token_expires_at: ${tokenExpiry} | last_refresh_at: ${lastRefresh}\n`
-      );
-    }
-  });
-
-gateway
-  .command("enable")
-  .description("Install a codex shim that routes traffic through the gateway")
-  .option("--base-url <url>", "Gateway base URL", "http://127.0.0.1:4319")
-  .action((options: { baseUrl: string }) => {
-    disableGatewayConfig();
-    enableGatewayConfig({ baseUrl: options.baseUrl });
-    const result = enableGatewayShim(options.baseUrl);
-    process.stdout.write(`Codex config updated: ${getCodexConfigPath()}\n`);
-    process.stdout.write(`Codex shim installed: ${result.shimPath}\n`);
-    process.stdout.write(`Real codex: ${result.realCodexPath}\n`);
-    if (!result.inPath) {
-      process.stdout.write(
-        `Warning: ${path.dirname(result.shimPath)} is not in PATH. Update PATH to use the shim.\n`
-      );
-    }
-  });
-
-gateway
-  .command("disable")
-  .description("Remove the codex shim and restore config backup if present")
-  .action(() => {
-    const removed = disableGatewayShim();
-    disableGatewayConfig();
-    process.stdout.write(`Codex config restored: ${getCodexConfigPath()}\n`);
-    process.stdout.write(removed ? "Codex shim removed.\n" : "No codex shim found.\n");
-  });
+registerGatewayCommands(program);
 
 program
   .command("run")
   .option("--account <name>", "Run with a specific account")
   .option("--codex <path>", "Path to the codex binary", "codex")
   .option("--gateway", "Route Codex traffic through the local gateway")
-  .option("--gateway-url <url>", "Gateway base URL", "http://127.0.0.1:4319")
+  .option("--gateway-url <url>", "Gateway base URL (defaults to the saved listener)", validateBaseUrl)
   .option("--no-fallback", "Disable automatic fallback")
   .option("--max-passes <count>", "Retry passes when all accounts hit quota", integerInRange(1), 2)
   .option("--retry-delay <seconds>", "Delay between retry passes in seconds", parseDelay, 0)
@@ -639,69 +459,6 @@ function renderAccountSummary(inspections: AccountInspection[]): void {
   }
 }
 
-function buildGatewayOverrides(options: GatewayStartOptions): Partial<GatewayConfig> {
-  const overrides: Partial<GatewayConfig> = {};
-
-  overrides.bindAddress = options.bind;
-  overrides.baseUrl = options.baseUrl;
-  overrides.overrideAuth = !options.passthroughAuth;
-
-  const port = Number.parseInt(options.port, 10);
-  if (!Number.isNaN(port)) {
-    overrides.port = port;
-  }
-
-  const cooldown = Number.parseInt(options.cooldownSeconds, 10);
-  if (!Number.isNaN(cooldown)) {
-    overrides.cooldownSeconds = cooldown;
-  }
-
-  const maxRetries = Number.parseInt(options.maxRetryPasses, 10);
-  if (!Number.isNaN(maxRetries)) {
-    overrides.maxRetryPasses = maxRetries;
-  }
-
-  const timeout = Number.parseInt(options.timeoutMs, 10);
-  if (!Number.isNaN(timeout)) {
-    overrides.requestTimeoutMs = timeout;
-  }
-
-  const upstreamRetries = Number.parseInt(options.upstreamRetries, 10);
-  if (!Number.isNaN(upstreamRetries)) {
-    overrides.upstreamMaxRetries = upstreamRetries;
-  }
-
-  const upstreamRetryBaseMs = Number.parseInt(options.upstreamRetryBaseMs, 10);
-  if (!Number.isNaN(upstreamRetryBaseMs)) {
-    overrides.upstreamRetryBaseMs = upstreamRetryBaseMs;
-  }
-
-  const upstreamRetryMaxMs = Number.parseInt(options.upstreamRetryMaxMs, 10);
-  if (!Number.isNaN(upstreamRetryMaxMs)) {
-    overrides.upstreamRetryMaxMs = upstreamRetryMaxMs;
-  }
-
-  const upstreamRetryJitterMs = Number.parseInt(options.upstreamRetryJitterMs, 10);
-  if (!Number.isNaN(upstreamRetryJitterMs)) {
-    overrides.upstreamRetryJitterMs = upstreamRetryJitterMs;
-  }
-
-  return overrides;
-}
-
-function formatGatewayClientBaseUrl(config: GatewayConfig): string {
-  const rawHost = config.bindAddress.trim();
-  const host =
-    rawHost === "0.0.0.0"
-      ? "127.0.0.1"
-      : rawHost === "::"
-        ? "::1"
-        : rawHost;
-
-  const hostPart = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
-  return `http://${hostPart}:${config.port}`;
-}
-
 async function runWithFallback(
   options: RunOptions,
   baseDir: string,
@@ -709,7 +466,9 @@ async function runWithFallback(
   codexArgs: string[]
 ): Promise<void> {
   const codexBin = options.codex;
-  const gatewayUrl = options.gateway ? options.gatewayUrl : undefined;
+  const gatewayUrl = options.gateway
+    ? options.gatewayUrl ?? gatewayClientUrl(resolveGatewayConfig(loadGatewayConfig(baseDir)))
+    : undefined;
   const fallbackEnabled = options.fallback && !options.gateway;
   const maxPasses = options.maxPasses;
   const retryDelayMs = options.retryDelay;

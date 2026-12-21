@@ -100,7 +100,7 @@ export function removeAccount(
   registry.accounts.splice(index, 1);
 
   if (registry.default_account === normalizedName) {
-    registry.default_account = registry.accounts.length > 0 ? registry.accounts[0] : null;
+    registry.default_account = registry.accounts[0] ?? null;
   }
 
   if (removeFiles) {

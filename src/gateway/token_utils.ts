@@ -78,14 +78,13 @@ export function deriveTokenDetails(accessToken: string, idToken?: string): Token
 }
 
 function parseJwtPayload(token: string): JwtPayload | undefined {
-  const parts = token.split(".");
-
-  if (parts.length < 2) {
+  const payload = token.split(".", 2)[1];
+  if (!payload) {
     return undefined;
   }
 
   try {
-    return JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as JwtPayload;
+    return JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as JwtPayload;
   } catch {
     return undefined;
   }

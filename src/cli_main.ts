@@ -391,8 +391,7 @@ async function promptForAccountSelection(
   }
 
   process.stdout.write("Select an account:\n");
-  for (let index = 0; index < inspections.length; index += 1) {
-    const inspection = inspections[index];
+  for (const [index, inspection] of inspections.entries()) {
     const marker = inspection.isDefault ? "*" : " ";
     process.stdout.write(`${index + 1}. ${marker} ${inspection.name}\n`);
   }
@@ -483,8 +482,7 @@ async function runWithFallback(
   for (let passIndex = 0; passIndex < maxPasses; passIndex += 1) {
     let lastExitCode = 1;
 
-    for (let index = 0; index < accounts.length; index += 1) {
-      const name = accounts[index];
+    for (const [index, name] of accounts.entries()) {
       const accountDir = ensureAccountDir(baseDir, name);
       ensureAccountConfig(accountDir);
       const attemptAtMs = Date.now();

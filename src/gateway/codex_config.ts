@@ -94,8 +94,8 @@ function configureProvider(original: string, baseUrl: string): string {
     if (lines.at(-1) !== "") lines.push("");
     start = lines.push("[model_providers.openai]") - 1;
   }
-  let end = start + 1;
-  while (end < lines.length && !section.test(lines[end])) end++;
+  const next = lines.findIndex((line, index) => index > start && section.test(line));
+  const end = next === -1 ? lines.length : next;
   const block = lines.slice(start + 1, end);
   const url = block.findIndex((line) => /^\s*base_url\s*=/.test(line));
   const entry = "base_url = " + JSON.stringify(baseUrl);

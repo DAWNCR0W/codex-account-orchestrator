@@ -103,3 +103,90 @@ test('edits made while enabled survive re-enable and are preserved on disable', 
   assert.equal(fs.readFileSync(path.join(path.dirname(config), backup), 'utf8'), edited);
   assert.equal(fs.readFileSync(config, 'utf8'), 'model = "before"\n');
 });
+
+test('enable preserves quoted keys, comments, multiline text and unrelated tables', (t) => {
+  const { config, command } = setup(t);
+  const original = [
+    '\uFEFF# example',
+    'note = """',
+    'model_provider = "literal"',
+    '[model_providers.openai]',
+    'base_url = "unchanged"',
+    '"""',
+    '"model_provider"  =  "before" # root',
+    '[model_providers."openai"] # selected provider',
+    "'name' = 'Custom'",
+    '"base_url" = "https://old.test"  # preserve',
+    '[profiles.other]',
+    'model_provider = "elsewhere"'
+  ].join('\r\n');
+  fs.writeFileSync(config, original);
+  const enabled = command('enable', '--base-url', 'http://localhost:4321');
+  assert.equal(enabled.status, 0, enabled.stderr);
+  assert.equal(fs.readFileSync(config, 'utf8'), original
+    .replace('"before"', '"openai"')
+    .replace('"https://old.test"', '"http://localhost:4321"'));
+  assert.equal(command('disable').status, 0);
+  assert.equal(fs.readFileSync(config, 'utf8'), original);
+});
+
+test('invalid or conflicting TOML leaves all files intact and diagnostics omit the contents', (t) => {
+  const { config, shim, command } = setup(t);
+  for (const original of [
+    'model_provider = "PRIVATE_CONTENT',
+    'model_provider = ["PRIVATE_CONTENT"]',
+    'model_providers = { openai = { name = "PRIVATE_CONTENT" } }',
+    'model_providers.openai.base_url = "PRIVATE_CONTENT"'
+  ]) {
+    fs.writeFileSync(config, original);
+    const result = command('enable');
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /config\.toml/);
+    assert.doesNotMatch(result.stderr + result.stdout, /PRIVATE_CONTENT/);
+    assert.equal(fs.readFileSync(config, 'utf8'), original);
+    assert.equal(fs.existsSync(shim), false);
+    assert.deepEqual(fs.readdirSync(path.dirname(config)), ['config.toml']);
+  }
+});
+
+test('missing or damaged recovery files cannot overwrite the config or remove the shim', (t) => {
+  const { config, shim, command } = setup(t);
+  const original = 'model = "original"\n';
+  fs.writeFileSync(config, original);
+  assert.equal(command('enable').status, 0);
+  const installed = fs.readFileSync(config, 'utf8');
+  const script = fs.readFileSync(shim, 'utf8');
+  const state = fs.readFileSync(config + '.cao.state', 'utf8');
+  for (const [backup, record] of [[undefined, state], ['# damaged', state], [original, 'damaged']]) {
+    if (backup === undefined) fs.unlinkSync(config + '.cao.bak');
+    else fs.writeFileSync(config + '.cao.bak', backup);
+    fs.writeFileSync(config + '.cao.state', record);
+    for (const action of [['enable', '--base-url', 'http://localhost:6000'], ['disable']]) {
+      const result = command(...action);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /backup/);
+      assert.equal(fs.readFileSync(config, 'utf8'), installed);
+      assert.equal(fs.readFileSync(shim, 'utf8'), script);
+      assert.equal(fs.readFileSync(config + '.cao.state', 'utf8'), record);
+    }
+  }
+  fs.writeFileSync(config + '.cao.state', state);
+  assert.equal(command('disable').status, 0);
+  assert.equal(fs.readFileSync(config, 'utf8'), original);
+});
+
+test('legacy installations with a single fingerprint or just a backup still restore', (t) => {
+  const { config, command } = setup(t);
+  const original = '[model_providers.openai] # no final newline';
+  fs.writeFileSync(config, original);
+  assert.equal(command('enable').status, 0);
+  const state = config + '.cao.state';
+  fs.writeFileSync(state, fs.readFileSync(state, 'utf8').split(' ').slice(0, 2).join(' '));
+  assert.equal(command('enable').status, 0);
+  assert.equal(fs.readFileSync(state, 'utf8').split(' ').length, 3);
+  fs.unlinkSync(state);
+  const disabled = command('disable');
+  assert.equal(disabled.status, 0, disabled.stderr);
+  assert.match(disabled.stderr, /cao-edits-/);
+  assert.equal(fs.readFileSync(config, 'utf8'), original);
+});

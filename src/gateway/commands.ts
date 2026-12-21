@@ -1,9 +1,11 @@
 import { Command, Option } from "commander";
 import { once } from "node:events";
+import os from "node:os";
 import path from "node:path";
 
 import { inspectAccounts } from "../account_inspector";
 import { integerInRange } from "../cli_values";
+import { withMetadataLock } from "../metadata_lock";
 import { getBaseDir } from "../paths";
 import { formatTimestampWithRelative } from "../status_output";
 import { disableGatewayConfig, enableGatewayConfig, getCodexConfigPath } from "./codex_config";
@@ -34,6 +36,8 @@ function startConfig(baseDir: string, options: StartOptions): GatewayConfig {
 
 export function registerGatewayCommands(program: Command): void {
   const gateway = program.command("gateway").description("Manage CAO gateway");
+  // The shim and Codex configuration are shared even when --data-dir differs.
+  const installation = path.join(os.homedir(), ".cao-gateway-install");
   const nonNegative = integerInRange(0, 2_147_483_647);
 
   gateway
@@ -141,13 +145,16 @@ export function registerGatewayCommands(program: Command): void {
     .action((options: { baseUrl?: string }) => {
       const baseDir = getBaseDir(program.opts().dataDir);
       const baseUrl = options.baseUrl ?? gatewayClientUrl(resolveGatewayConfig(loadGatewayConfig(baseDir)));
-      const result = enableGatewayShim(baseUrl);
-      try {
-        enableGatewayConfig({ baseUrl });
-      } catch (error) {
-        result.rollback();
-        throw error;
-      }
+      const result = withMetadataLock(installation, () => {
+        const shim = enableGatewayShim(baseUrl);
+        try {
+          enableGatewayConfig({ baseUrl });
+          return shim;
+        } catch (error) {
+          shim.rollback();
+          throw error;
+        }
+      });
       process.stdout.write(`Codex config updated: ${getCodexConfigPath()}\n`);
       process.stdout.write(`Codex shim installed: ${result.shimPath}\n`);
       process.stdout.write(`Real codex: ${result.realCodexPath}\n`);
@@ -162,8 +169,10 @@ export function registerGatewayCommands(program: Command): void {
     .command("disable")
     .description("Remove the codex shim and restore config backup if present")
     .action(() => {
-      const restored = disableGatewayConfig();
-      const removed = disableGatewayShim();
+      const { restored, removed } = withMetadataLock(installation, () => ({
+        restored: disableGatewayConfig(),
+        removed: disableGatewayShim()
+      }));
       if (restored) process.stdout.write(`Codex config restored: ${getCodexConfigPath()}\n`);
       process.stdout.write(removed ? "Codex shim removed.\n" : "No codex shim found.\n");
     });

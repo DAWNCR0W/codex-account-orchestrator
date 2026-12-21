@@ -7,6 +7,7 @@ import { writeJsonFile } from "../local_files";
 import { assertAccountPath, getAccountDir, isAccountPathUsable } from "../paths";
 import { loadRegistry } from "../registry_store";
 import { getAccountOrder } from "../account_manager";
+import { readUsage, usagePercent, type UsageOptions, type UsageSample } from "../usage";
 import { TokenPair, deriveTokenDetails, isTokenFresh } from "./token_utils";
 
 const MAX_ASSIGNMENTS = 4096;
@@ -18,12 +19,16 @@ export interface AccountState {
   cooldownUntilMs: number;
   lastError?: string;
   consecutiveFailures: number;
+  usage?: UsageSample;
 }
 
 export class AccountPool {
   private readonly baseDir: string;
   private readonly accounts: AccountState[];
   private readonly sessionAssignments = new Map<string, string>();
+  private lastUsageRefreshAtMs = 0;
+  private usageRefresh: Promise<void> | undefined;
+  private balancedCursor = 0;
 
   constructor(baseDir: string, accounts: AccountState[]) {
     this.baseDir = baseDir;
@@ -51,7 +56,8 @@ export class AccountPool {
         tokens,
         cooldownUntilMs: statuses[name]?.cooldownUntilMs ?? 0,
         consecutiveFailures: statuses[name]?.consecutiveFailures ?? 0,
-        lastError: statuses[name]?.lastError
+        lastError: statuses[name]?.lastError,
+        usage: statuses[name]?.usage
       });
     }
 
@@ -104,6 +110,66 @@ export class AccountPool {
     }
 
     return undefined;
+  }
+
+  pickBalancedAvailable(excluded: Set<string>): AccountState | undefined {
+    const now = Date.now();
+    const candidates = this.accounts.filter((account) =>
+      this.isAccountAvailable(account, excluded, now)
+    );
+    if (candidates.length === 0) return undefined;
+
+    const percentages = candidates.map((account) => usagePercent(account.usage) ?? Number.POSITIVE_INFINITY);
+    const lowest = Math.min(...percentages);
+    const tied = candidates.filter((_, index) => percentages[index] === lowest);
+    // Rotate ties only; actual usage remains the primary selection criterion.
+    const selected = tied[this.balancedCursor % tied.length];
+    if (selected) this.balancedCursor = (this.balancedCursor + 1) % tied.length;
+
+    return selected;
+  }
+
+  async ensureUsage(options: UsageOptions, refreshMs: number): Promise<void> {
+    if (refreshMs > 0 && this.lastUsageRefreshAtMs > 0 &&
+        Date.now() - this.lastUsageRefreshAtMs < Math.max(0, refreshMs)) return;
+    await this.refreshUsage(options);
+  }
+
+  async refreshUsage(options: UsageOptions): Promise<void> {
+    if (this.usageRefresh) {
+      await this.usageRefresh;
+      return;
+    }
+
+    const refresh = this.refreshAllUsage(options);
+    this.usageRefresh = refresh;
+    try {
+      await refresh;
+    } finally {
+      if (this.usageRefresh === refresh) this.usageRefresh = undefined;
+    }
+  }
+
+  private async refreshAllUsage(options: UsageOptions): Promise<void> {
+    await Promise.all(this.accounts.map(async (account) => {
+      try {
+        const result = await readUsage(this.baseDir, account.name, options);
+        if (result.status !== "ok") return;
+        const usage: UsageSample = { windows: result.windows, observedAtMs: Date.now() };
+        updateAccountStatus(this.baseDir, account.name, (previous) => ({
+          ...previous,
+          usage
+        }));
+        account.usage = usage;
+      } catch {
+        // Retain the last successful samples when a lookup or metadata write fails.
+      }
+    }));
+    this.lastUsageRefreshAtMs = Date.now();
+  }
+
+  private isAccountAvailable(account: AccountState, excluded: Set<string>, now: number): boolean {
+    return !excluded.has(account.name) && account.cooldownUntilMs <= now;
   }
 
   markAttempt(account: AccountState): void {

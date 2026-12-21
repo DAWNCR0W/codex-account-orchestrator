@@ -15,6 +15,7 @@ Language: [English](README.md) | 한국어 | [日本語](README.ja.md) | [中文
 
 - 쿼터 소진 시 자동 폴백
 - 세션이 끊기지 않는 게이트웨이 모드
+- 실제 사용률에 따른 Balanced 게이트웨이 라우팅
 - 상태 요약과 헬스체크
 - 공유 가능한 보고서 출력
 - 계정별 완전 격리
@@ -119,6 +120,25 @@ cao client test dev2
 ```
 
 자세한 내용은 [아키텍처](docs/architecture.md), [원격 게이트웨이](docs/remote-gateway.md), [보안](docs/security.md) 문서를 참고하세요.
+### Balanced 모드
+
+Balanced 모드는 `--balanced`로 활성화하며, 옵션을 생략하면 기존 계정 선택 동작이 그대로 유지됩니다.
+
+Balanced 모드는 기본 Authorization override가 필요하며 `--passthrough-auth`와 함께 사용할 수 없습니다.
+
+Balanced 모드는 등록된 모든 계정의 primary/secondary Codex 사용 창을 조회합니다. 요청 횟수를 단순히 균등 분배하지 않고, 각 계정에서 가장 많이 소진된 사용 창을 기준으로 선택합니다. 사용 창 기간, 초기화 시각, 조회 시각을 `account_status.json`에 보관하며 `cao gateway status`에서 잔여량과 계정 간 편차를 확인할 수 있습니다. 조회에 실패한 계정은 이전 샘플을 유지하고, 샘플이 없으면 기존 계정 순서를 동점 처리 기준에 사용합니다.
+
+기본값은 요청마다 사용률을 새로 조회합니다. `--usage-refresh-ms`에 양수를 지정하면 해당 시간 동안 샘플을 재사용합니다. 각 조회는 `--usage-timeout-ms` 시간 제한을 가지며 기본값은 15000ms입니다. `--codex`는 선택 옵션이며, 생략하면 CAO는 PATH에서 CAO 게이트웨이 shim을 건너뛰고 실제 Codex 실행 파일을 자동으로 찾습니다. `--codex`를 직접 지정할 때는 실제 실행 파일 경로를 사용하세요.
+
+```bash
+cao gateway start --balanced --save
+# 30초 동안 샘플을 재사용
+cao gateway start --balanced --usage-refresh-ms 30000
+# 특정 실제 Codex 실행 파일을 선택하는 경우
+cao gateway start --balanced --codex /path/to/real/codex
+```
+
+서버에서 원격으로 사용할 때는 loopback 리스너 앞에 인증된 리버스프록시를 두어 사용하세요. CAO 게이트웨이 자체는 loopback 전용이며, 원격 서비스 관리와 Tailscale 전용 접근 제어는 별도의 사항입니다.
 
 ```bash
 cao gateway start

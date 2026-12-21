@@ -9,6 +9,7 @@ import { integerInRange } from "../cli_values";
 import { withMetadataLock } from "../metadata_lock";
 import { getBaseDir } from "../paths";
 import { formatTimestampWithRelative } from "../status_output";
+import { remainingPercent, usagePercent, usageSpread } from "../usage";
 import { disableGatewayConfig, enableGatewayConfig, getCodexConfigPath } from "./codex_config";
 import { AccountPool } from "./account_pool";
 import {
@@ -56,6 +57,10 @@ export function registerGatewayCommands(program: Command): void {
     .option("--remote", "Enable authenticated remote gateway mode")
     .option("--max-connections <count>", "Maximum concurrent connections", integerInRange(1, 2_147_483_647))
     .option("--trust-forwarded-for", "Trust X-Forwarded-For from the configured reverse proxy")
+    .option("--balanced", "Balance requests using live account usage")
+    .option("--codex <path>", "Codex binary for Balanced usage lookups")
+    .option("--usage-refresh-ms <ms>", "Minimum time between Balanced usage lookups (0 = every request)", nonNegative)
+    .option("--usage-timeout-ms <ms>", "Timeout for each Balanced usage lookup", integerInRange(1000, 2_147_483_647))
     .option("--cooldown-seconds <seconds>", "Cooldown for quota-hit accounts", nonNegative)
     .option("--max-retry-passes <count>", "Max retry passes per request", nonNegative)
     .option("--timeout-ms <ms>", "Upstream response and stream idle timeout in milliseconds", integerInRange(1000, 2_147_483_647))
@@ -218,8 +223,11 @@ export function registerGatewayCommands(program: Command): void {
       process.stdout.write(`Upstream: ${config.baseUrl}\n`);
       process.stdout.write(`Remote: ${config.remote ? "yes" : "no"}\n`);
       process.stdout.write(`Clients: ${config.clients.length}\n`);
+      process.stdout.write(`Balanced: ${config.balanced ? "yes" : "no"}\n`);
       process.stdout.write(`Override auth: ${config.overrideAuth ? "yes" : "no"}\n`);
       process.stdout.write(`Accounts: ${pool.getAccounts().length}\n`);
+      const spread = usageSpread(pool.getAccounts().map((account) => account.usage));
+      if (spread !== undefined) process.stdout.write(`Usage spread: ${spread}%\n`);
 
       for (const account of pool.getAccounts()) {
         const inspection = inspectionsByName.get(account.name);
@@ -232,6 +240,21 @@ export function registerGatewayCommands(program: Command): void {
         process.stdout.write(
           `- ${account.name} (${cooldown}) | token_expires_at: ${tokenExpiry} | last_refresh_at: ${lastRefresh}\n`
         );
+        const usage = account.usage;
+        const used = usagePercent(usage);
+        const remaining = remainingPercent(usage);
+        if (!usage || used === undefined || remaining === undefined) continue;
+        process.stdout.write(
+          `  usage: ${used}% | remaining: ${remaining}% | observed_at: ${new Date(usage.observedAtMs).toISOString()}\n`
+        );
+        for (const window of usage.windows) {
+          const resetsAt = window.resetsAt === null
+            ? "unknown"
+            : new Date(window.resetsAt * 1000).toISOString();
+          process.stdout.write(
+            `  ${window.kind}: used=${window.usedPercent}% | window_minutes=${window.windowDurationMins ?? "unknown"} | resets_at=${resetsAt}\n`
+          );
+        }
       }
     });
 

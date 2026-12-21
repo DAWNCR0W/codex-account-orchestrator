@@ -1,6 +1,7 @@
 import { withMetadataLock } from "./metadata_lock";
 import { isRecord, readMetadata, writeJsonFile } from "./local_files";
 import { getAccountStatusPath } from "./paths";
+import { parseUsage, type UsageSample } from "./usage";
 
 export interface AccountStatus {
   lastAttemptAtMs?: number;
@@ -9,6 +10,7 @@ export interface AccountStatus {
   cooldownUntilMs?: number;
   consecutiveFailures?: number;
   lastError?: string;
+  usage?: UsageSample;
 }
 
 export interface AccountStatusRegistry {
@@ -31,6 +33,25 @@ function sanitizeCount(value: unknown): number | undefined {
   return Math.floor(value);
 }
 
+function sanitizeUsage(value: unknown): UsageSample | undefined {
+  if (!isRecord(value) || !Array.isArray(value.windows)) return undefined;
+  const observedAtMs = sanitizeTimestamp(value.observedAtMs);
+  if (observedAtMs === undefined) return undefined;
+
+  const limits: Record<string, unknown> = {};
+  for (const window of value.windows) {
+    if (!isRecord(window) || (window.kind !== "primary" && window.kind !== "secondary")) {
+      return undefined;
+    }
+    if (limits[window.kind] !== undefined) return undefined;
+    limits[window.kind] = window;
+  }
+
+  const parsed = parseUsage({ rateLimits: limits });
+  if (parsed.status !== "ok") return undefined;
+  return { windows: parsed.windows, observedAtMs };
+}
+
 function sanitizeStatus(status: AccountStatus | undefined): AccountStatus {
   if (!status) {
     return {};
@@ -45,6 +66,7 @@ function sanitizeStatus(status: AccountStatus | undefined): AccountStatus {
     typeof status.lastError === "string" && status.lastError.trim().length > 0
       ? status.lastError.trim()
       : undefined;
+  const usage = sanitizeUsage(status.usage);
 
   return {
     lastAttemptAtMs,
@@ -52,7 +74,8 @@ function sanitizeStatus(status: AccountStatus | undefined): AccountStatus {
     lastQuotaAtMs,
     cooldownUntilMs,
     consecutiveFailures,
-    lastError
+    lastError,
+    ...(usage ? { usage } : {})
   };
 }
 
@@ -78,6 +101,7 @@ function validStatusEntries(data: Record<string, unknown>): boolean | "partial" 
   if (!isRecord(data.statuses)) return false;
   for (const [name, value] of Object.entries(data.statuses)) {
     if (!name.trim() || !isRecord(value)) return "partial";
+    if (value.usage != null && sanitizeUsage(value.usage) === undefined) return "partial";
     const sanitized = sanitizeStatus(value);
     for (const [field, valid] of Object.entries(sanitized)) {
       if (value[field] != null && valid === undefined) return "partial";

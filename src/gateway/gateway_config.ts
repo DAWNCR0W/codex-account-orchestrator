@@ -14,6 +14,10 @@ export interface GatewayConfig {
   bindAddress: string;
   port: number;
   baseUrl: string;
+  balanced: boolean;
+  codex: string;
+  usageRefreshMs: number;
+  usageTimeoutMs: number;
   oauthClientId: string;
   cooldownSeconds: number;
   maxRetryPasses: number;
@@ -34,6 +38,10 @@ const DEFAULT_CONFIG: GatewayConfig = {
   bindAddress: "127.0.0.1",
   port: 4319,
   baseUrl: "https://chatgpt.com/backend-api/codex",
+  balanced: false,
+  codex: "codex",
+  usageRefreshMs: 0,
+  usageTimeoutMs: 15_000,
   oauthClientId: "app_EMoamEEZ73f0CkXaXp7hrann",
   cooldownSeconds: 900,
   maxRetryPasses: 1,
@@ -78,7 +86,8 @@ function validSavedSettings(data: Record<string, unknown>): boolean {
     if (key === "clients") return validClients(value);
     if (typeof value === "string") return value.trim().length > 0;
     if (typeof value !== "number") return true;
-    const min = key === "requestTimeoutMs" ? 1000
+    const min = key === "requestTimeoutMs" || key === "usageTimeoutMs"
+      ? 1000
       : key === "port" || key === "maxRequestBytes" || key === "maxConnections" ? 1 : 0;
     return Number.isInteger(value) && value >= min && value <= (key === "port" ? 65_535 : 2_147_483_647);
   });
@@ -163,6 +172,10 @@ function sanitizeGatewayConfig(config: GatewayConfig): GatewayConfig {
   }
   const safePort = clampInt(config.port, DEFAULT_CONFIG.port, 1, 65_535);
   const baseUrl = validateBaseUrl(normalizeString(config.baseUrl, DEFAULT_CONFIG.baseUrl));
+  const balanced = typeof config.balanced === "boolean" ? config.balanced : DEFAULT_CONFIG.balanced;
+  const codex = normalizeString(config.codex, DEFAULT_CONFIG.codex);
+  const usageRefreshMs = clampInt(config.usageRefreshMs, DEFAULT_CONFIG.usageRefreshMs, 0);
+  const usageTimeoutMs = clampInt(config.usageTimeoutMs, DEFAULT_CONFIG.usageTimeoutMs, 1000);
   const upstream = new URL(baseUrl);
   // Private transport for a CAO client does not change the upstream HTTPS requirement.
   if (upstream.protocol === "http:" && !isLoopback(upstream.hostname)) {
@@ -210,11 +223,18 @@ function sanitizeGatewayConfig(config: GatewayConfig): GatewayConfig {
   }));
   if (!remote && clients.length > 0) throw new Error("Gateway clients require explicit remote mode.");
   if (remote && !overrideAuth) throw new Error("Remote gateway requires the default Authorization override.");
+  if (balanced && !overrideAuth) {
+    throw new Error("Balanced mode requires the default Authorization override.");
+  }
 
   return {
     bindAddress: bind.replace(/^\[|\]$/g, ""),
     port: safePort,
     baseUrl,
+    balanced,
+    codex,
+    usageRefreshMs,
+    usageTimeoutMs,
     oauthClientId: normalizeString(config.oauthClientId, DEFAULT_CONFIG.oauthClientId),
     cooldownSeconds: safeCooldown,
     maxRetryPasses: safeMaxPasses,

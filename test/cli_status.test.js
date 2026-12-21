@@ -239,3 +239,26 @@ test('doctor thresholds cannot be silently ignored by other output modes', (t) =
   assert.equal(doctor.status, 0);
   assert.equal(JSON.parse(doctor.stdout).thresholds.maxFailures, 2);
 });
+
+test('doctor reports partially damaged metadata while retaining usable records', (t) => {
+  const dir = tempDir(t);
+  writeRegistry(dir, ['alpha', null, 'beta', '../invalid'], 'missing');
+  writeAccount(dir, 'alpha', createAuthJson('alpha', Date.now() + 48 * 3600000));
+  writeAccount(dir, 'beta', createAuthJson('beta', Date.now() + 48 * 3600000));
+  fs.writeFileSync(path.join(dir, 'account_status.json'), JSON.stringify({
+    statuses: { alpha: { lastSuccessAtMs: 'bad', consecutiveFailures: 4 }, beta: {} }
+  }));
+  const result = runCli(dir, ['status', '--doctor', '--json']);
+  assert.equal(result.status, 2, result.stderr);
+  const doctor = JSON.parse(result.stdout);
+  assert.deepEqual(doctor.invalidFiles, ['registry.json', 'account_status.json']);
+  assert.deepEqual(doctor.totals, { accounts: 2, ok: 1, warnings: 1, errors: 0 });
+  assert.equal(doctor.issues[0].code, 'failures_high');
+  assert.equal(doctor.issues[0].account, 'alpha');
+  assert.equal(fs.readdirSync(dir).filter((name) => name.includes('.corrupt-')).length, 2);
+  const full = runCli(dir, ['status', '--full']);
+  assert.equal(full.status, 0);
+  assert.match(full.stdout, /consecutive_failures: 4/);
+  assert.match(full.stdout, /account_id: beta/);
+  assert.doesNotMatch(full.stdout, /\.\.\/invalid/);
+});

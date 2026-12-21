@@ -74,15 +74,27 @@ function normalizeStatuses(statuses: unknown): Record<string, AccountStatus> {
   return normalized;
 }
 
+function validStatusEntries(data: Record<string, unknown>): boolean | "partial" {
+  if (!isRecord(data.statuses)) return false;
+  for (const [name, value] of Object.entries(data.statuses)) {
+    if (!name.trim() || !isRecord(value)) return "partial";
+    const sanitized = sanitizeStatus(value);
+    for (const [field, valid] of Object.entries(sanitized)) {
+      if (value[field] != null && valid === undefined) return "partial";
+    }
+  }
+  return true;
+}
+
 /**
- * Loads the persisted per-account status registry. If the file is missing or
- * invalid, a safe empty registry is returned.
+ * Preserve usable entries from a partially damaged registry. Missing or
+ * unreadable JSON contributes no statuses.
  */
 export function loadAccountStatusRegistry(
   baseDir: string,
   onInvalid?: (name: string) => void
 ): AccountStatusRegistry {
-  const parsed = readMetadata(getAccountStatusPath(baseDir), (data) => isRecord(data.statuses), onInvalid);
+  const parsed = readMetadata(getAccountStatusPath(baseDir), validStatusEntries, onInvalid);
   return { statuses: normalizeStatuses(parsed.statuses) };
 }
 

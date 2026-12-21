@@ -7,7 +7,16 @@ export interface Registry {
 }
 
 export function loadRegistry(baseDir: string, onInvalid?: (name: string) => void): Registry {
-  const parsed = readMetadata(getRegistryPath(baseDir), (data) => Array.isArray(data.accounts), onInvalid);
+  const parsed = readMetadata(getRegistryPath(baseDir), (data) => {
+    if (!Array.isArray(data.accounts)) return false;
+    const accounts = normalizeAccounts(data.accounts);
+    if (accounts.length !== data.accounts.length) return "partial";
+    if (data.default_account != null &&
+        (typeof data.default_account !== "string" || !accounts.includes(data.default_account.trim()))) {
+      return "partial";
+    }
+    return true;
+  }, onInvalid);
   const accounts = normalizeAccounts(parsed.accounts);
   const defaultAccount =
     typeof parsed.default_account === "string" ? parsed.default_account.trim() : null;

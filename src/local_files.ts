@@ -31,7 +31,7 @@ export function writeJsonFile(file: string, data: unknown): void {
 /** Only CAO-owned metadata files use recovery copies. Never back up login data here. */
 export function readMetadata(
   file: string,
-  valid: (data: Record<string, unknown>) => boolean = () => true,
+  validate: (data: Record<string, unknown>) => boolean | "partial" = () => true,
   onInvalid?: (name: string) => void
 ): Record<string, unknown> {
   if (!fs.existsSync(file)) {
@@ -45,7 +45,9 @@ export function readMetadata(
   } catch {
     // Preserve invalid input below, without echoing parser messages or file contents.
   }
-  if (isRecord(parsed) && valid(parsed)) return parsed;
+  const record = isRecord(parsed) ? parsed : undefined;
+  const validity = record && validate(record);
+  if (record && validity === true) return record;
 
   // Polling status repeatedly should retain just one copy of each corrupt revision.
   let backup = file + ".corrupt-" + createHash("sha256").update(raw).digest("hex");
@@ -61,5 +63,6 @@ export function readMetadata(
   const name = path.basename(file);
   process.stderr.write(`Warning: ${name} was invalid and has been backed up to ${backup}.\n`);
   onInvalid?.(name);
-  return {};
+  // Preserve usable entries for the caller's normalizer after backing up mixed data.
+  return record && validity === "partial" ? record : {};
 }

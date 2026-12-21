@@ -6,13 +6,19 @@ on:
   pull_request:
     branches: [main, develop]
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     strategy:
+      fail-fast: false
       matrix:
-        node-version: [18, 20, 22]
+        # Retain Node 18 as a legacy regression check. Commander 14 requires Node 20+.
+        node-version: [18, 20, 22, 24]
 
     steps:
       - uses: actions/checkout@v4
@@ -24,10 +30,11 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Test
         run: npm run test
 
-      - name: Check dist output
-        run: ls -la dist/
+      - name: Install tarball and verify CLI aliases
+        if: matrix.node-version != 18
+        run: npm run check:package

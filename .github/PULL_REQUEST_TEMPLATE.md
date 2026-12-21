@@ -16,6 +16,6 @@
 
 ## Checklist
 
-- [ ] Code builds and tests pass (`npm run test`)
+- [ ] Build, tests, and local package installation pass (`npm run check`)
 - [ ] Changes are documented in README if needed
 - [ ] CHANGELOG.md is updated for notable changes

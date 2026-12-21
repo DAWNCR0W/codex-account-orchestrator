@@ -60,7 +60,7 @@
   },
   "devDependencies": {
     "@types/eslint": "^8.56.12",
-    "@types/node": "^25.0.10",
+    "@types/node": "^26.6.12",
     "typescript": "^6.0.3"
   }
 }

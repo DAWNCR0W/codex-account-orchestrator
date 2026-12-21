@@ -92,9 +92,14 @@ test('balanced selection uses refreshed usage and retains samples across pool lo
   assert.equal(reloaded.getAccounts().find((account) => account.name === 'high').usage.observedAtMs > 0, true);
   const status = runCli(f.dir, ['gateway', 'status']);
   assert.equal(status.status, 0, status.stderr);
-  assert.match(status.stdout, /Usage spread: 60%/);
-  assert.match(status.stdout, /usage: 80% \| remaining: 20%/);
+  assert.match(status.stdout, /Saved settings:/);
+  assert.match(status.stdout, /Verified local file state:/);
+  assert.match(status.stdout, /Running gateway state: not verified/);
+  assert.match(status.stdout, /Short window \(primary\): valid samples: 2 \| difference: 60 pp/);
+  assert.match(status.stdout, /Weekly window \(secondary\): valid samples: 0 \| difference: N\/A/);
+  assert.match(status.stdout, /low: used=80% \| saved_remaining=20%/);
   assert.match(status.stdout, /window_minutes=300/);
+  assert.match(status.stdout, /reset_at=2027-01-15T08:00:00.000Z/);
 });
 
 test('usage lookup automatically skips the CAO shim when codex is not specified', async (t) => {

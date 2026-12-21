@@ -1,7 +1,14 @@
-import { isIPv4 } from "node:net";
-import { readMetadata, writeJsonFile } from "../local_files";
+import { isIPv4, isIPv6 } from "node:net";
+import { isRecord, readMetadata, writeJsonFile } from "../local_files";
 import { getBaseDir } from "../paths";
 import path from "path";
+
+export interface GatewayClientConfig {
+  id: string;
+  tokenHash: string;
+  allowedIps: string[];
+  revoked?: boolean;
+}
 
 export interface GatewayConfig {
   bindAddress: string;
@@ -17,6 +24,10 @@ export interface GatewayConfig {
   upstreamRetryMaxMs: number;
   upstreamRetryJitterMs: number;
   overrideAuth: boolean;
+  remote: boolean;
+  clients: GatewayClientConfig[];
+  maxConnections: number;
+  trustForwardedFor: boolean;
 }
 
 const DEFAULT_CONFIG: GatewayConfig = {
@@ -32,7 +43,11 @@ const DEFAULT_CONFIG: GatewayConfig = {
   upstreamRetryBaseMs: 200,
   upstreamRetryMaxMs: 2_000,
   upstreamRetryJitterMs: 120,
-  overrideAuth: true
+  overrideAuth: true,
+  remote: false,
+  clients: [],
+  maxConnections: 32,
+  trustForwardedFor: false
 };
 
 export function resolveGatewayConfig(overrides: Partial<GatewayConfig>): GatewayConfig {
@@ -60,9 +75,11 @@ function validSavedSettings(data: Record<string, unknown>): boolean {
     if (!Object.hasOwn(data, key)) return true;
     const value = data[key];
     if (typeof value !== typeof fallback) return false;
+    if (key === "clients") return validClients(value);
     if (typeof value === "string") return value.trim().length > 0;
     if (typeof value !== "number") return true;
-    const min = key === "requestTimeoutMs" ? 1000 : key === "port" || key === "maxRequestBytes" ? 1 : 0;
+    const min = key === "requestTimeoutMs" ? 1000
+      : key === "port" || key === "maxRequestBytes" || key === "maxConnections" ? 1 : 0;
     return Number.isInteger(value) && value >= min && value <= (key === "port" ? 65_535 : 2_147_483_647);
   });
 }
@@ -71,9 +88,49 @@ export function saveGatewayConfig(config: Partial<GatewayConfig>, baseDir = getB
   writeJsonFile(getGatewayConfigPath(baseDir), config);
 }
 
-function isLoopback(host: string): boolean {
+export function isLoopback(host: string): boolean {
   return host === "localhost" || host === "::1" || host === "[::1]" ||
     (isIPv4(host) && host.startsWith("127."));
+}
+
+function isPrivateIPv4(host: string): boolean {
+  const parts = host.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return false;
+  const [first = 0, second = 0] = parts;
+  return first === 10 ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168) ||
+    (first === 100 && second >= 64 && second <= 127);
+}
+
+function isPrivateIPv6(host: string): boolean {
+  const normalized = host.replace(/^\[|\]$/g, "").split("%")[0]!;
+  return isIPv6(normalized) && (/^f[cd]/i.test(normalized) || /^fe[89ab]/i.test(normalized));
+}
+
+function isRestrictedAddress(host: string): boolean {
+  const unbracketed = host.replace(/^\[|\]$/g, "");
+  return isLoopback(host) || (isIPv4(host) && isPrivateIPv4(host)) ||
+    (isIPv6(unbracketed) && isPrivateIPv6(unbracketed));
+}
+
+function validIp(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const host = value.replace(/^\[|\]$/g, "");
+  return (isIPv4(host) || isIPv6(host)) && isRestrictedAddress(host);
+}
+
+function validClients(value: unknown): boolean {
+  if (!Array.isArray(value)) return false;
+  const ids = new Set<string>();
+  for (const entry of value) {
+    if (!isRecord(entry) || typeof entry.id !== "string" || !/^[a-zA-Z0-9_-]+$/.test(entry.id) ||
+        typeof entry.tokenHash !== "string" || !/^[a-f0-9]{64}$/.test(entry.tokenHash) ||
+        !Array.isArray(entry.allowedIps) || !entry.allowedIps.every(validIp) ||
+        (entry.revoked !== undefined && typeof entry.revoked !== "boolean") || ids.has(entry.id)) return false;
+    ids.add(entry.id);
+  }
+  return true;
 }
 
 export function validateBaseUrl(input: string): string {
@@ -84,27 +141,34 @@ export function validateBaseUrl(input: string): string {
     throw new Error("Invalid gateway URL.");
   }
   if (url.username || url.password || /[?#]/.test(url.href) ||
-      (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopback(url.hostname)))) {
-    throw new Error("Expected HTTPS or loopback HTTP without credentials, query or fragment.");
+      (url.protocol !== "https:" && !(url.protocol === "http:" && isRestrictedAddress(url.hostname)))) {
+    throw new Error("Expected HTTPS or private-network HTTP without credentials, query or fragment.");
   }
   return url.toString().replace(/\/$/, "");
 }
 
 export function gatewayClientUrl(config: GatewayConfig): string {
-  const host = config.bindAddress === "::1" ? "[::1]" : config.bindAddress;
+  const host = isIPv6(config.bindAddress) ? `[${config.bindAddress}]` : config.bindAddress;
   return `http://${host}:${config.port}`;
 }
 
 function sanitizeGatewayConfig(config: GatewayConfig): GatewayConfig {
-  // The local listener has no client authentication.
   const bind = normalizeString(config.bindAddress, DEFAULT_CONFIG.bindAddress);
-  if (!isLoopback(bind)) {
+  const remote = typeof config.remote === "boolean" ? config.remote : DEFAULT_CONFIG.remote;
+  if (!remote && !isLoopback(bind)) {
     throw new Error("Gateway bind address must be a loopback address or localhost.");
+  }
+  if (remote && !isRestrictedAddress(bind)) {
+    throw new Error("Remote gateway bind address must be a loopback or private network address.");
   }
   const safePort = clampInt(config.port, DEFAULT_CONFIG.port, 1, 65_535);
   const baseUrl = validateBaseUrl(normalizeString(config.baseUrl, DEFAULT_CONFIG.baseUrl));
   const upstream = new URL(baseUrl);
-  const listener = bind === "::1" ? "[::1]" : bind;
+  // Private transport for a CAO client does not change the upstream HTTPS requirement.
+  if (upstream.protocol === "http:" && !isLoopback(upstream.hostname)) {
+    throw new Error("Upstream URLs require HTTPS except on loopback.");
+  }
+  const listener = isIPv6(bind) ? `[${bind}]` : bind;
   const aliases = ["localhost", "127.0.0.1", "[::1]"];
   const sameHost = listener === upstream.hostname ||
     (aliases.includes(listener) && aliases.includes(upstream.hostname) &&
@@ -135,9 +199,20 @@ function sanitizeGatewayConfig(config: GatewayConfig): GatewayConfig {
     DEFAULT_CONFIG.upstreamRetryJitterMs,
     0
   );
+  const overrideAuth = typeof config.overrideAuth === "boolean" ? config.overrideAuth : DEFAULT_CONFIG.overrideAuth;
+  const clientConfigs = config.clients ?? DEFAULT_CONFIG.clients;
+  if (!validClients(clientConfigs)) throw new Error("Invalid gateway client configuration.");
+  const clients = clientConfigs.map((client) => ({
+    id: client.id,
+    tokenHash: client.tokenHash,
+    allowedIps: [...client.allowedIps],
+    ...(client.revoked ? { revoked: true } : {})
+  }));
+  if (!remote && clients.length > 0) throw new Error("Gateway clients require explicit remote mode.");
+  if (remote && !overrideAuth) throw new Error("Remote gateway requires the default Authorization override.");
 
   return {
-    bindAddress: bind === "[::1]" ? "::1" : bind,
+    bindAddress: bind.replace(/^\[|\]$/g, ""),
     port: safePort,
     baseUrl,
     oauthClientId: normalizeString(config.oauthClientId, DEFAULT_CONFIG.oauthClientId),
@@ -149,7 +224,13 @@ function sanitizeGatewayConfig(config: GatewayConfig): GatewayConfig {
     upstreamRetryBaseMs: safeRetryBase,
     upstreamRetryMaxMs: safeRetryMax,
     upstreamRetryJitterMs: safeRetryJitter,
-    overrideAuth: typeof config.overrideAuth === "boolean" ? config.overrideAuth : DEFAULT_CONFIG.overrideAuth
+    overrideAuth,
+    remote,
+    clients,
+    maxConnections: clampInt(config.maxConnections, DEFAULT_CONFIG.maxConnections, 1),
+    trustForwardedFor: typeof config.trustForwardedFor === "boolean"
+      ? config.trustForwardedFor
+      : DEFAULT_CONFIG.trustForwardedFor
   };
 }
 

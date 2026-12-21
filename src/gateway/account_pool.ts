@@ -62,6 +62,10 @@ export class AccountPool {
     return this.accounts;
   }
 
+  getBaseDir(): string {
+    return this.baseDir;
+  }
+
   getStickyAccount(sessionKey: string): AccountState | undefined {
     const assigned = this.sessionAssignments.get(sessionKey);
 

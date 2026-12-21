@@ -29,6 +29,8 @@ import { loadRegistry } from "./registry_store";
 import { readUsage, type UsageOptions, type UsageRow } from "./usage";
 import { usageDashboard } from "./usage_output";
 import { runCodexOnce } from "./process_runner";
+import { registerServiceCommands } from "./service_commands";
+import { registerClientCommands } from "./client_commands";
 
 interface AddOptions {
   codex: string;
@@ -338,6 +340,8 @@ program
   });
 
 registerGatewayCommands(program);
+registerServiceCommands(program);
+registerClientCommands(program);
 
 program
   .command("run")

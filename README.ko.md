@@ -102,6 +102,24 @@ cao status --report json   # JSON 보고서
 
 게이트웨이는 세션을 유지한 채 계정을 전환합니다.
 
+### 원격 게이트웨이와 서비스 관리
+
+원격 모드는 명시적으로 활성화해야 하며 private network 바인딩과 클라이언트 인증이 필요합니다.
+
+```bash
+cao gateway auth add mac --ips 100.101.102.3
+cao gateway start --remote --bind 100.101.102.4 --save
+```
+
+(raw 토큰은 owner-only 파일에 저장되고 `gateway.json`에는 해시만 저장됩니다.) Linux에서는 `cao service` 명령으로 systemd 사용자 서비스를 관리할 수 있습니다. Mac은 공식 Codex 실행 파일이나 기본 OpenAI provider를 변경하지 않고 CAO provider 하나를 추가할 수 있습니다.
+
+```bash
+cao client add dev2 --url http://100.101.102.4:4319
+cao client test dev2
+```
+
+자세한 내용은 [아키텍처](docs/architecture.md), [원격 게이트웨이](docs/remote-gateway.md), [보안](docs/security.md) 문서를 참고하세요.
+
 ```bash
 cao gateway start
 cao run --gateway

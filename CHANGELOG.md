@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Added explicitly configured remote gateway mode with private-network binding, bearer client authentication, IP allowlists, connection limits, and authenticated monitoring endpoints.
+- Added systemd user service management and Codex client provider/profile commands with backup and rollback support.
+
 ## [2.1.0] - 2026-12-21
 
 See the [v2.1.0 release notes](https://github.com/DAWNCR0W/codex-account-orchestrator/blob/v2.1.0/docs/releases/v2.1.0.md).

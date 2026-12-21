@@ -145,13 +145,35 @@ Reports include account names, timing, and failure counts. Review account names 
 
 The local gateway listens on `127.0.0.1:4319` by default. It has no client authentication and only accepts loopback bind addresses. Other programs on the same machine may be able to contact it. Use it only on a trusted machine.
 
-Start the gateway:
+### Remote gateway and service management
+
+Remote operation requires client authentication and a private or loopback address. Replace the example addresses with your own. The first command enables remote mode in the saved settings. The second runs the gateway in the foreground.
+
+```bash
+cao gateway auth add mac --ips 100.101.102.3
+cao gateway start --remote --bind 100.101.102.4 --save
+```
+
+Client tokens are stored in owner-only files. Only hashes are saved in `gateway.json`. Remote mode supports authenticated `/health`, `/ready`, `/status`, and `/usage` endpoints. Local mode retains its existing behavior and upstream routes.
+
+Once startup succeeds, stop the foreground gateway with Ctrl+C before starting the [systemd user service](docs/service-management.md). On the Mac, first [install the client credential](docs/client-configuration.md), then register the CAO provider. The official Codex executable and default OpenAI provider stay in place.
+
+```bash
+cao client add dev2 --url http://100.101.102.4:4319
+cao client test dev2
+```
+
+See [the architecture](docs/architecture.md), [remote gateway guide](docs/remote-gateway.md), [service management](docs/service-management.md), [client configuration](docs/client-configuration.md), [security model](docs/security.md), [migration guide](docs/migration.md), and [troubleshooting](docs/troubleshooting.md).
+
+### Local gateway
+
+Start the gateway using the saved settings. A fresh data directory defaults to loopback.
 
 ```bash
 cao gateway start
 ```
 
-On macOS, `cao gateway start` also exports `OPENAI_BASE_URL` via `launchctl` (so the Codex desktop app can route through the gateway when launched from Dock/Finder). You can disable this with:
+On macOS in local mode, `cao gateway start` also exports `OPENAI_BASE_URL` via `launchctl` (so the Codex desktop app can route through the gateway when launched from Dock/Finder). You can disable this with:
 
 ```bash
 cao gateway start --no-app-env

@@ -4,6 +4,7 @@ import path from "node:path";
 import { AUTH_FILE_NAME } from "./constants";
 import { isRecord } from "./local_files";
 import { getAccountDir, isAccountPathUsable } from "./paths";
+import { resolveRealCodexPath } from "./gateway/codex_shim";
 
 export interface UsageWindow {
   kind: "primary" | "secondary";
@@ -81,7 +82,7 @@ function queryCodex(directory: string, { codex, timeoutMs }: UsageOptions): Prom
   for (const key of Object.keys(env)) {
     if (/^(OPENAI_|CHATGPT_|CODEX_(?!HOME$))/.test(key)) delete env[key];
   }
-  const executable = /[\\/]/.test(codex) ? path.resolve(codex) : codex;
+  const executable = resolveUsageExecutable(codex);
   const child = spawn(
     executable,
     ["-c", 'cli_auth_credentials_store="file"', "app-server", "--listen", "stdio://"],
@@ -170,4 +171,9 @@ function queryCodex(directory: string, { codex, timeoutMs }: UsageOptions): Prom
       }
     });
   });
+}
+
+function resolveUsageExecutable(codex: string): string {
+  if (codex !== "codex") return /[\\/]/.test(codex) ? path.resolve(codex) : codex;
+  return resolveRealCodexPath();
 }

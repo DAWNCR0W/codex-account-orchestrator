@@ -38,6 +38,7 @@ try {
     });
     assert.equal(run('--version').trim(), manifest.version);
     assert.deepEqual(JSON.parse(run('status', '--json')), []);
+    assert.deepEqual(JSON.parse(run('usage', '--json')), []);
     assert.deepEqual(JSON.parse(run('status', '--doctor', '--json')).invalidFiles, []);
     console.log('Verified installed ' + alias + ' ' + manifest.version);
   }

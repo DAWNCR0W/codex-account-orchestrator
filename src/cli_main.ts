@@ -26,6 +26,8 @@ import { isCodexLoggedIn, runCodexLogin } from "./codex_auth";
 import { AUTH_FILE_NAME } from "./constants";
 import { assertAccountPath, getAccountDir, getBaseDir } from "./paths";
 import { loadRegistry } from "./registry_store";
+import { readUsage, type UsageOptions, type UsageRow } from "./usage";
+import { usageDashboard } from "./usage_output";
 import { runCodexOnce } from "./process_runner";
 
 interface AddOptions {
@@ -151,6 +153,44 @@ program
   });
 
 registerStatusCommands(program);
+
+program
+  .command("usage")
+  .description("Compare live Codex usage windows and reset times")
+  .option("--account <name>", "Query only this registered account")
+  .option("--json", "Output a JSON array")
+  .addOption(new Option("--select", "Prompt to choose the default account after comparison")
+    .conflicts(["json", "account"]))
+  .option("--codex <path>", "Path to the codex binary", "codex")
+  .option("--timeout-ms <ms>", "Time limit per account", integerInRange(1, 120000), 15000)
+  .action(async (options: UsageOptions & { account?: string; json?: boolean; select?: boolean }) => {
+    if (options.select && !process.stdin.isTTY) throw new Error("Use --select in an interactive terminal.");
+    const baseDir = getBaseDir(program.opts().dataDir);
+    let damaged = false;
+    const registry = loadRegistry(baseDir, () => { damaged = true; });
+    const names = options.account === undefined ? registry.accounts : [validateAccountName(options.account)];
+    const rows: UsageRow[] = [];
+    for (const name of names) {
+      if (!registry.accounts.includes(name)) throw new Error("Account not found: " + name);
+      const usage = await readUsage(baseDir, name, options);
+      if (process.exitCode === 130 || process.exitCode === 143) return;
+      rows.push({ name, isDefault: name === registry.default_account, ...usage });
+    }
+    process.stdout.write(options.json ? JSON.stringify(rows, null, 2) + "\n" : usageDashboard(rows));
+    if (damaged) {
+      process.stderr.write("Invalid registry metadata. Check cao status --doctor before making changes.\n");
+      process.exitCode = 2;
+      return;
+    }
+    if (rows.some(row => row.status !== "ok")) process.exitCode = 2;
+    if (options.select && rows.length) {
+      const selected = await promptForAccountSelection(rows);
+      if (!selected) return;
+      if (!names.includes(selected)) throw new Error("Selection is outside the account list.");
+      setDefaultAccount(baseDir, selected);
+      process.stdout.write("Default account set to: " + selected + "\n");
+    }
+  });
 
 const importCommand = program.command("import").description("Import accounts from other tools");
 
@@ -374,7 +414,7 @@ function getAuthFilePath(accountDir: string): string {
 }
 
 async function promptForAccountSelection(
-  inspections: AccountInspection[]
+  inspections: Pick<AccountInspection, "isDefault" | "name">[]
 ): Promise<string | undefined> {
   if (!process.stdin.isTTY) {
     throw new Error("No TTY available. Please provide an account name.");

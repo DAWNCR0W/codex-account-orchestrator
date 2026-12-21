@@ -23,7 +23,7 @@ CAO focuses on long-running Codex sessions, resilience, and visibility.
 
 ## Requirements
 
-- Node.js 18+
+- Node.js 20+
 - Codex CLI installed and available on `PATH`
 
 ## Install
@@ -66,16 +66,20 @@ cao run -- exec "summarize README"
 | Command | Description |
 | --- | --- |
 | `cao add <name>` | Add an account and log in |
-| `cao switch` | Interactive account switch |
+| `cao switch [name]` | Select a default account by name or interactively |
 | `cao current` | Show current default account |
 | `cao list` | List accounts (quick) |
+| `cao remove <name> --keep-files` | Unregister an account and retain its directory |
 | `cao status` | Status dashboard (TTY) or compact summary |
 | `cao status --full` | Full verbose status |
 | `cao status --compact` | One-line summaries |
 | `cao status --doctor` | Health checks and exit codes |
-| `cao status --report [md|json]` | Shareable report (Markdown/JSON) |
+| `cao status --report [format]` | Shareable report (Markdown/JSON) |
 | `cao run` | Run with fallback |
 | `cao run --gateway` | Route through gateway |
+| `cao --version` | Print the installed version |
+
+Without `--keep-files`, `cao remove` deletes the account directory, including its Codex history and configuration.
 
 ## Observability
 
@@ -93,6 +97,8 @@ cao status --doctor
 cao status --doctor --json
 ```
 
+The totals count each account once, using its highest severity. The `issues` array lists every finding. Set the warning thresholds with `--expires-within-hours` and `--max-failures`. The defaults are 24 hours and 3 consecutive failures.
+
 Shareable reports:
 
 ```bash
@@ -100,9 +106,11 @@ cao status --report        # Markdown report
 cao status --report json   # JSON report
 ```
 
-## Gateway Mode (No Session Drop)
+Reports include account names, timing, and failure counts. Review account names before sharing. JSON reports omit account IDs, organization IDs, filesystem paths, and raw error text. Use `cao status --json` for the full local record. With no accounts, the local JSON result is `[]`, reports contain an empty account list, and doctor returns zero totals.
 
-Gateway mode keeps the Codex session open while switching accounts on quota errors.
+## Gateway Mode
+
+The local gateway listens on `127.0.0.1:4319` by default. It has no client authentication and only accepts loopback bind addresses. Other programs on the same machine may be able to contact it. Use it only on a trusted machine.
 
 Start the gateway:
 
@@ -115,6 +123,10 @@ On macOS, `cao gateway start` also exports `OPENAI_BASE_URL` via `launchctl` (so
 ```bash
 cao gateway start --no-app-env
 ```
+
+To save a different port, run `cao gateway start --port 5000 --save`. After a successful bind, CAO writes the settings to `gateway.json` in the selected data directory. Command-line options take precedence over the saved settings, followed by built-in defaults. Both `cao run --gateway` and `cao gateway enable` use the saved listener by default.
+
+Use `cao gateway status` to inspect saved settings and account cooldowns. To check the running listener, request `GET /health` on its port. The default request body limit is 64 MiB. Use `--max-request-bytes` to change it. Upstream URLs require HTTPS except on loopback, and redirects are rejected. Only use endpoints you trust with the request and account data.
 
 Run Codex through the gateway (CLI fallback disabled):
 
@@ -134,6 +146,8 @@ Disable routing:
 cao gateway disable
 ```
 
+Enabling installs a wrapper at `~/.local/bin/codex` and backs up `~/.codex/config.toml`. An existing non-CAO executable or link is left alone. If you edit the config while routing is active, disabling saves a separate `config.toml.cao-edits-*` copy and prints its path before restoring the original. Reapply any edits you want to keep. These two installation paths are user-wide even with `--data-dir`.
+
 ## How It Works
 
 Each account lives under its own directory:
@@ -151,15 +165,24 @@ forced_login_method = "chatgpt"
 
 On quota errors, CAO re-runs Codex with the next account and can recheck all accounts for multiple passes.
 
+## Security Model
+
+Use only accounts you are authorized to use and observe provider limits. CAO starts Codex and chooses its local account directory. The Codex runtime enforces sandbox and approval settings. Changing the selected account grants no additional filesystem or network permissions.
+
+Treat the data directory and its backups as private. Never attach `auth.json` to a report. Optional `CAO_DEBUG_HEADERS=1` diagnostics show upstream header names and request size. Raw body logging and capture are disabled.
+
 ## Data Layout
 
 ```text
 ~/.codex-account-orchestrator/
   registry.json
   account_status.json
+  gateway.json
   <account>/auth.json
   <account>/config.toml
 ```
+
+Use `cao --data-dir <path> status` to inspect a separate data directory. The same global option applies to account commands and gateway settings.
 
 ## Snapshot Import (Optional)
 
@@ -171,17 +194,19 @@ cao import codex-auth --source ~/.codex/accounts
 cao import codex-auth --overwrite
 ```
 
+CAO skips existing files unless you pass `--overwrite`. It validates snapshot structure before writing and returns a nonzero exit code for import errors. A successful import confirms the local file format only.
+
 ## Development
 
 ```bash
-npm install
-npm run test
+npm ci
+npm run check
 ```
 
 ## Notes
 
 - Fallback captures output and may look like a non-TTY to Codex. Use `--no-fallback` if you want a pure TTY session.
-- The quota detector is keyword-based and can be extended in `src/constants.ts`.
+- CLI fallback can repeat work that a previous invocation already performed. Use `--no-fallback` for commands with side effects. A signal or an unrelated error such as a timeout stops the run.
 
 ## Changelog
 

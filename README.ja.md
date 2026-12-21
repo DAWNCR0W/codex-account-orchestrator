@@ -21,7 +21,7 @@ Language: [English](README.md) | [한국어](README.ko.md) | 日本語 | [中文
 
 ## 必要条件
 
-- Node.js 18+
+- Node.js 20+
 - Codex CLI が PATH にあること
 
 ## インストール

@@ -6,13 +6,13 @@ Thanks for contributing to codex-account-orchestrator (CAO).
 
 Prerequisites:
 
-- Node.js 18+
-- Codex CLI available on `PATH`
+- Node.js 20+
+- Codex CLI on `PATH` for manual use. Automated tests use fixtures and loopback servers.
 
 Install and build:
 
 ```bash
-npm install
+npm ci
 npm run build
 ```
 
@@ -28,12 +28,16 @@ cao --help
 Run the full check locally:
 
 ```bash
-npm run test
+npm run check
 ```
 
-This command builds the project and runs the Node.js test suite.
+The check builds the project, runs the Node.js tests, then installs a local npm tarball in a temporary directory and verifies both command names. The package check needs access to npm for runtime dependencies. Use `npm test` for just the build and offline tests.
+
+CI runs these checks on Node 20, 22, and 24. It also runs the test suite on Node 18 for legacy compatibility. Commander 14 requires Node 20 or later for supported installs.
 
 ## Branching & Commits
+
+Use `develop` for integration. Keep changes under `Unreleased` in `CHANGELOG.md` until a release is planned. Leave the package version and release tags unchanged during development.
 
 Recommended branch naming:
 

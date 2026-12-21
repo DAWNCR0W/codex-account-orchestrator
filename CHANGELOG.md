@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Adopted TypeScript 6.0.3 and Node types 25.9.1 from dependency PRs #13 and #15. The supported Node.js minimum is 20, matching Commander 14.
+- Added Node 24 coverage, stricter type checks and an installation check for both CLI aliases.
+- Shareable JSON reports omit IDs, paths and raw errors. Local `status --json` retains those fields. Doctor totals now count accounts by worst severity.
+- Restricted gateway binding to loopback. Remote URLs require HTTPS. Redirects, raw request capture and ID-token retries are disabled. Request bodies default to a 64 MiB limit.
+
+### Fixed
+
+- Preserved account history on repeated registration, validated imports before overwrites and replaced state files atomically.
+- Kept JSON output valid for empty registries and returned clear errors for incompatible options and invalid values.
+- Prevented CLI replays on unrelated errors or signals, bounded output history and preserved child output and exit status.
+- Applied gateway settings from the selected data directory, restored saved cooldowns and delayed startup side effects until the listener binds.
+- Protected existing Codex executables, restored configuration on disable and retained intervening edits in a separate file.
+- Corrected compressed response headers, canceled stalled streams on disconnect and applied timeouts while reading upstream errors.
+
 ## [1.4.2] - 2026-02-06
 
 ### Fixed

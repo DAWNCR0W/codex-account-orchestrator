@@ -3,7 +3,8 @@ import path from "path";
 
 import { deleteAccountStatus, updateAccountStatus } from "./account_status_store";
 import { DEFAULT_CONFIG_TOML } from "./constants";
-import { getAccountDir } from "./paths";
+import { withMetadataLock } from "./metadata_lock";
+import { getAccountDir, getRegistryPath } from "./paths";
 import { loadRegistry, Registry, saveRegistry } from "./registry_store";
 
 export function validateAccountName(name: string): string {
@@ -45,41 +46,41 @@ export function ensureAccountConfig(accountDir: string): void {
 }
 
 export function addAccount(baseDir: string, accountName: string): Registry {
-  ensureBaseDir(baseDir);
-
-  const registry = loadRegistry(baseDir);
   const normalizedName = validateAccountName(accountName);
+  return withMetadataLock(getRegistryPath(baseDir), () => {
+    const registry = loadRegistry(baseDir);
 
-  ensureAccountConfig(ensureAccountDir(baseDir, normalizedName));
+    ensureAccountConfig(ensureAccountDir(baseDir, normalizedName));
 
-  if (!registry.accounts.includes(normalizedName)) {
-    registry.accounts.push(normalizedName);
-  }
+    if (!registry.accounts.includes(normalizedName)) {
+      registry.accounts.push(normalizedName);
+    }
 
-  if (!registry.default_account) {
-    registry.default_account = normalizedName;
-  }
+    if (!registry.default_account) {
+      registry.default_account = normalizedName;
+    }
 
-  updateAccountStatus(baseDir, normalizedName, (previous) => previous);
-  saveRegistry(baseDir, registry);
+    updateAccountStatus(baseDir, normalizedName, (previous) => previous);
+    saveRegistry(baseDir, registry);
 
-  return registry;
+    return registry;
+  });
 }
 
 export function setDefaultAccount(baseDir: string, accountName: string): Registry {
-  ensureBaseDir(baseDir);
-
-  const registry = loadRegistry(baseDir);
   const normalizedName = validateAccountName(accountName);
+  return withMetadataLock(getRegistryPath(baseDir), () => {
+    const registry = loadRegistry(baseDir);
 
-  if (!registry.accounts.includes(normalizedName)) {
-    throw new Error(`Account not found: ${normalizedName}`);
-  }
+    if (!registry.accounts.includes(normalizedName)) {
+      throw new Error(`Account not found: ${normalizedName}`);
+    }
 
-  registry.default_account = normalizedName;
-  saveRegistry(baseDir, registry);
+    registry.default_account = normalizedName;
+    saveRegistry(baseDir, registry);
 
-  return registry;
+    return registry;
+  });
 }
 
 export function removeAccount(
@@ -87,34 +88,35 @@ export function removeAccount(
   accountName: string,
   removeFiles: boolean
 ): Registry {
-  ensureBaseDir(baseDir);
-
-  const registry = loadRegistry(baseDir);
   const normalizedName = validateAccountName(accountName);
-  const index = registry.accounts.indexOf(normalizedName);
+  return withMetadataLock(getRegistryPath(baseDir), () => {
+    const registry = loadRegistry(baseDir);
+    const index = registry.accounts.indexOf(normalizedName);
 
-  if (index === -1) {
-    throw new Error(`Account not found: ${normalizedName}`);
-  }
-
-  registry.accounts.splice(index, 1);
-
-  if (registry.default_account === normalizedName) {
-    registry.default_account = registry.accounts[0] ?? null;
-  }
-
-  if (removeFiles) {
-    const accountDir = getAccountDir(baseDir, normalizedName);
-
-    if (fs.existsSync(accountDir)) {
-      fs.rmSync(accountDir, { recursive: true, force: true });
+    if (index === -1) {
+      throw new Error(`Account not found: ${normalizedName}`);
     }
-  }
 
-  deleteAccountStatus(baseDir, normalizedName);
-  saveRegistry(baseDir, registry);
+    registry.accounts.splice(index, 1);
 
-  return registry;
+    if (registry.default_account === normalizedName) {
+      registry.default_account = registry.accounts[0] ?? null;
+    }
+
+    saveRegistry(baseDir, registry);
+
+    if (removeFiles) {
+      const accountDir = getAccountDir(baseDir, normalizedName);
+
+      if (fs.existsSync(accountDir)) {
+        fs.rmSync(accountDir, { recursive: true, force: true });
+      }
+    }
+
+    deleteAccountStatus(baseDir, normalizedName);
+
+    return registry;
+  });
 }
 
 export function getAccountOrder(registry: Registry): string[] {

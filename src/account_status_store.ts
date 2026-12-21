@@ -1,3 +1,4 @@
+import { withMetadataLock } from "./metadata_lock";
 import { isRecord, readMetadata, writeJsonFile } from "./local_files";
 import { getAccountStatusPath } from "./paths";
 
@@ -105,23 +106,27 @@ export function updateAccountStatus(
   accountName: string,
   updater: (previous: AccountStatus) => AccountStatus
 ): AccountStatus {
-  const registry = loadAccountStatusRegistry(baseDir);
-  const previous = sanitizeStatus(registry.statuses[accountName]);
-  const next = sanitizeStatus(updater(previous));
+  return withMetadataLock(getAccountStatusPath(baseDir), () => {
+    const registry = loadAccountStatusRegistry(baseDir);
+    const previous = sanitizeStatus(registry.statuses[accountName]);
+    const next = sanitizeStatus(updater(previous));
 
-  registry.statuses[accountName] = next;
-  saveAccountStatusRegistry(baseDir, registry);
+    registry.statuses[accountName] = next;
+    saveAccountStatusRegistry(baseDir, registry);
 
-  return next;
+    return next;
+  });
 }
 
 export function deleteAccountStatus(baseDir: string, accountName: string): void {
-  const registry = loadAccountStatusRegistry(baseDir);
+  return withMetadataLock(getAccountStatusPath(baseDir), () => {
+    const registry = loadAccountStatusRegistry(baseDir);
 
-  if (!(accountName in registry.statuses)) {
-    return;
-  }
+    if (!(accountName in registry.statuses)) {
+      return;
+    }
 
-  delete registry.statuses[accountName];
-  saveAccountStatusRegistry(baseDir, registry);
+    delete registry.statuses[accountName];
+    saveAccountStatusRegistry(baseDir, registry);
+  });
 }

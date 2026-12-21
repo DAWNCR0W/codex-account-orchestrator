@@ -59,7 +59,7 @@ export function readMetadata(
     }
   }
   const name = path.basename(file);
-  onInvalid?.(name);
   process.stderr.write(`Warning: ${name} was invalid and has been backed up to ${backup}.\n`);
+  onInvalid?.(name);
   return {};
 }

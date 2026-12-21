@@ -49,7 +49,22 @@ export function getGatewayConfigPath(baseDir = getBaseDir()): string {
 }
 
 export function loadGatewayConfig(baseDir = getBaseDir()): Partial<GatewayConfig> {
-  return readMetadata(getGatewayConfigPath(baseDir));
+  // Damaged settings must not silently change the upstream or authorization mode.
+  return readMetadata(getGatewayConfigPath(baseDir), validSavedSettings, () => {
+    throw new Error("Invalid gateway.json. Correct the saved settings before using the gateway.");
+  });
+}
+
+function validSavedSettings(data: Record<string, unknown>): boolean {
+  return Object.entries(DEFAULT_CONFIG).every(([key, fallback]) => {
+    if (!Object.hasOwn(data, key)) return true;
+    const value = data[key];
+    if (typeof value !== typeof fallback) return false;
+    if (typeof value === "string") return value.trim().length > 0;
+    if (typeof value !== "number") return true;
+    const min = key === "requestTimeoutMs" ? 1000 : key === "port" || key === "maxRequestBytes" ? 1 : 0;
+    return Number.isInteger(value) && value >= min && value <= (key === "port" ? 65_535 : 2_147_483_647);
+  });
 }
 
 export function saveGatewayConfig(config: Partial<GatewayConfig>, baseDir = getBaseDir()): void {
@@ -68,7 +83,7 @@ export function validateBaseUrl(input: string): string {
   } catch {
     throw new Error("Invalid gateway URL.");
   }
-  if (url.username || url.password || url.search || url.hash ||
+  if (url.username || url.password || /[?#]/.test(url.href) ||
       (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopback(url.hostname)))) {
     throw new Error("Expected HTTPS or loopback HTTP without credentials, query or fragment.");
   }
@@ -87,6 +102,16 @@ function sanitizeGatewayConfig(config: GatewayConfig): GatewayConfig {
     throw new Error("Gateway bind address must be a loopback address or localhost.");
   }
   const safePort = clampInt(config.port, DEFAULT_CONFIG.port, 1, 65_535);
+  const baseUrl = validateBaseUrl(normalizeString(config.baseUrl, DEFAULT_CONFIG.baseUrl));
+  const upstream = new URL(baseUrl);
+  const listener = bind === "::1" ? "[::1]" : bind;
+  const aliases = ["localhost", "127.0.0.1", "[::1]"];
+  const sameHost = listener === upstream.hostname ||
+    (aliases.includes(listener) && aliases.includes(upstream.hostname) &&
+      (listener === "localhost" || upstream.hostname === "localhost"));
+  if (upstream.protocol === "http:" && Number(upstream.port || 80) === safePort && sameHost) {
+    throw new Error("The upstream URL points back to the gateway listener. Choose a different address or port.");
+  }
   const safeCooldown = clampInt(config.cooldownSeconds, DEFAULT_CONFIG.cooldownSeconds, 0);
   const safeMaxPasses = clampInt(config.maxRetryPasses, DEFAULT_CONFIG.maxRetryPasses, 0);
   const safeTimeout = clampInt(config.requestTimeoutMs, DEFAULT_CONFIG.requestTimeoutMs, 1000);
@@ -114,7 +139,7 @@ function sanitizeGatewayConfig(config: GatewayConfig): GatewayConfig {
   return {
     bindAddress: bind === "[::1]" ? "::1" : bind,
     port: safePort,
-    baseUrl: validateBaseUrl(normalizeString(config.baseUrl, DEFAULT_CONFIG.baseUrl)),
+    baseUrl,
     oauthClientId: normalizeString(config.oauthClientId, DEFAULT_CONFIG.oauthClientId),
     cooldownSeconds: safeCooldown,
     maxRetryPasses: safeMaxPasses,

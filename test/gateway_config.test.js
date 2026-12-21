@@ -105,3 +105,43 @@ test('start uses explicit flags over saved values, serves health and stops clean
     child.kill('SIGTERM');
     assert.deepEqual(await closed, [0, null]);
   });
+
+test('an upstream cannot point at the gateway itself, including localhost and standard ports', (t) => {
+  for (const settings of [
+    { baseUrl: 'http://127.0.0.1:4319/v1' },
+    { baseUrl: 'http://localhost:4319' },
+    { bindAddress: '::1', baseUrl: 'http://[::1]:4319' },
+    { bindAddress: 'localhost', baseUrl: 'http://127.0.0.1', port: 80 }
+  ]) {
+    assert.throws(() => resolveGatewayConfig(settings), /gateway listener/);
+  }
+  assert.equal(resolveGatewayConfig({ baseUrl: 'http://localhost:4320' }).port, 4319);
+  assert.equal(resolveGatewayConfig({ baseUrl: 'http://127.0.0.2:4319' }).port, 4319);
+  for (const url of ['https://example.test/path?', 'https://example.test/#']) {
+    assert.throws(() => validateBaseUrl(url));
+  }
+  const dir = fixture(t);
+  const result = runCli(dir, ['gateway', 'start', '--no-app-env', '--save',
+    '--base-url', 'http://localhost:4319/api']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /gateway listener/);
+  assert.deepEqual(loadGatewayConfig(dir), {});
+});
+
+test('invalid saved settings cannot silently change the listener or the authorization mode', (t) => {
+  const dir = fixture(t);
+  const file = path.join(dir, 'gateway.json');
+  for (const invalid of ['{incomplete', '[]', '{"overrideAuth":"false"}', '{"baseUrl":null}',
+    '{"port":0}', '{"requestTimeoutMs":100}', '{"maxRequestBytes":1.2}']) {
+    fs.writeFileSync(file, invalid);
+    const result = runCli(dir, ['gateway', 'status']);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Invalid gateway.json/);
+    assert.doesNotMatch(result.stderr, /incomplete|overrideAuth/);
+    assert.equal(result.stdout, '');
+    assert.equal(fs.readFileSync(file, 'utf8'), invalid);
+  }
+  const run = runCli(dir, ['run', '--gateway', '--codex', process.execPath, '--', '-p', '1']);
+  assert.equal(run.status, 1);
+  assert.equal(run.stdout, '');
+});

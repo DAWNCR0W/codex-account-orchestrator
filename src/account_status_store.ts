@@ -78,8 +78,11 @@ function normalizeStatuses(statuses: unknown): Record<string, AccountStatus> {
  * Loads the persisted per-account status registry. If the file is missing or
  * invalid, a safe empty registry is returned.
  */
-export function loadAccountStatusRegistry(baseDir: string): AccountStatusRegistry {
-  const parsed = readMetadata(getAccountStatusPath(baseDir));
+export function loadAccountStatusRegistry(
+  baseDir: string,
+  onInvalid?: (name: string) => void
+): AccountStatusRegistry {
+  const parsed = readMetadata(getAccountStatusPath(baseDir), (data) => isRecord(data.statuses), onInvalid);
   return { statuses: normalizeStatuses(parsed.statuses) };
 }
 

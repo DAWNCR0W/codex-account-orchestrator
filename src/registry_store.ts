@@ -6,8 +6,8 @@ export interface Registry {
   accounts: string[];
 }
 
-export function loadRegistry(baseDir: string): Registry {
-  const parsed = readMetadata(getRegistryPath(baseDir));
+export function loadRegistry(baseDir: string, onInvalid?: (name: string) => void): Registry {
+  const parsed = readMetadata(getRegistryPath(baseDir), (data) => Array.isArray(data.accounts), onInvalid);
   const accounts = normalizeAccounts(parsed.accounts);
   const defaultAccount =
     typeof parsed.default_account === "string" ? parsed.default_account.trim() : null;

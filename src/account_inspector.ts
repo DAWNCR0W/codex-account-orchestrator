@@ -65,14 +65,9 @@ function loadAuthInspection(accountDir: string): {
   };
 }
 
-export function inspectAccounts(baseDir: string): AccountInspection[] {
-  const registry = loadRegistry(baseDir);
-
-  if (registry.accounts.length === 0) {
-    return [];
-  }
-
-  const { statuses } = loadAccountStatusRegistry(baseDir);
+export function inspectAccounts(baseDir: string, onInvalid?: (name: string) => void): AccountInspection[] {
+  const registry = loadRegistry(baseDir, onInvalid);
+  const { statuses } = loadAccountStatusRegistry(baseDir, onInvalid);
   const inspections: AccountInspection[] = [];
 
   for (const name of registry.accounts) {

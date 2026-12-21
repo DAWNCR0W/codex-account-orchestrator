@@ -43,15 +43,17 @@ function withHealthOptions(command: Command): Command {
       integerInRange(1), DEFAULT_HEALTH_OPTIONS.maxFailures);
 }
 
-function runDoctor(inspections: AccountInspection[], options: StatusOptions): void {
+function runDoctor(dir: string, options: StatusOptions): void {
+  const invalidFiles: string[] = [];
+  const inspections = inspectAccounts(dir, (file) => invalidFiles.push(file));
   const thresholds = {
     expiresWithinHours: options.expiresWithinHours,
     maxFailures: options.maxFailures
   };
   const summary = summarizeHealth(inspections, thresholds);
   const render = options.json ? renderDoctorJson : renderDoctorReport;
-  render(inspections, summary, thresholds);
-  process.exitCode = summary.errorCount > 0 ? 2 : summary.warnCount > 0 ? 1 : 0;
+  render(inspections, summary, thresholds, invalidFiles);
+  process.exitCode = invalidFiles.length || summary.errorCount ? 2 : summary.warnCount ? 1 : 0;
 }
 
 function runReport(inspections: AccountInspection[], format: ReportFormat): void {
@@ -72,7 +74,14 @@ export function registerStatusCommands(program: Command): void {
       .conflicts(["json", "doctor", "report"]))
     .addOption(new Option("--doctor", "Run health checks with exit codes").conflicts("report"))
     .option("--report [format]", "Generate a shareable report (md or json)", reportFormat))
-    .action((options: StatusOptions) => {
+    .action((options: StatusOptions, command: Command) => {
+      if (options.doctor) {
+        runDoctor(baseDir(), options);
+        return;
+      }
+      if (["expiresWithinHours", "maxFailures"].some((key) => command.getOptionValueSource(key) === "cli")) {
+        throw new Error("Health thresholds require --doctor.");
+      }
       if (options.report === "md" && options.json) {
         throw new Error("Choose either Markdown or JSON for the report.");
       }
@@ -80,8 +89,6 @@ export function registerStatusCommands(program: Command): void {
       const inspections = inspectAccounts(dir);
       if (options.report) {
         runReport(inspections, options.report === "json" || options.json ? "json" : "md");
-      } else if (options.doctor) {
-        runDoctor(inspections, options);
       } else if (options.json) {
         renderAccountDetailsJson(inspections);
       } else if (inspections.length === 0) {
@@ -99,7 +106,7 @@ export function registerStatusCommands(program: Command): void {
     .description("Deprecated. Use `cao status --doctor` instead."))
     .action((options: StatusOptions) => {
       process.stderr.write("Warning: `cao doctor` is deprecated. Use `cao status --doctor`.\n");
-      runDoctor(inspectAccounts(baseDir()), options);
+      runDoctor(baseDir(), options);
     });
 
   program.command("report")

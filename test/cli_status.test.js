@@ -193,3 +193,49 @@ test('version output follows package metadata', (t) => {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.trim(), require('../package.json').version);
 });
+
+test('doctor distinguishes invalid metadata from a healthy empty registry', (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'registry.json');
+  const invalid = Buffer.from([0xff, 0x61, 0x7b]);
+  fs.writeFileSync(file, invalid);
+  for (const args of [['status', '--doctor'], ['doctor']]) {
+    const result = runCli(dir, [...args, '--json']);
+    assert.equal(result.status, 2);
+    assert.deepEqual(JSON.parse(result.stdout).invalidFiles, ['registry.json']);
+  }
+  const text = runCli(dir, ['status', '--doctor']);
+  assert.equal(text.status, 2);
+  assert.match(text.stdout, /ERROR: Invalid account metadata/);
+  assert.doesNotMatch(text.stdout, /healthy|No accounts registered/);
+  const backups = () => fs.readdirSync(dir).filter((name) => name.startsWith('registry.json.corrupt-'));
+  assert.equal(backups().length, 1);
+  assert.deepEqual(fs.readFileSync(path.join(dir, backups()[0])), invalid);
+  assert.deepEqual(fs.readFileSync(file), invalid);
+  fs.writeFileSync(file, '{"accounts":42}');
+  assert.equal(runCli(dir, ['status', '--doctor']).status, 2);
+  assert.equal(backups().length, 2);
+});
+
+test('doctor preserves account totals when status metadata needs repair', (t) => {
+  const dir = tempDir(t);
+  writeRegistry(dir, ['alpha'], 'alpha');
+  writeAccount(dir, 'alpha', createAuthJson('fixture', Date.now() + 48 * 3600000));
+  fs.writeFileSync(path.join(dir, 'account_status.json'), '{"statuses":[]}');
+  const result = runCli(dir, ['status', '--doctor', '--json']);
+  assert.equal(result.status, 2);
+  const payload = JSON.parse(result.stdout);
+  assert.deepEqual(payload.invalidFiles, ['account_status.json']);
+  assert.equal(payload.totals.accounts, 1);
+  assert.doesNotMatch(runCli(dir, ['status', '--doctor']).stdout, /healthy/);
+});
+
+test('doctor thresholds cannot be silently ignored by other output modes', (t) => {
+  const dir = tempDir(t);
+  const result = runCli(dir, ['status', '--max-failures', '2']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /require --doctor/);
+  const doctor = runCli(dir, ['status', '--doctor', '--max-failures', '2', '--json']);
+  assert.equal(doctor.status, 0);
+  assert.equal(JSON.parse(doctor.stdout).thresholds.maxFailures, 2);
+});

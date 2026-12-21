@@ -104,11 +104,13 @@ export function renderAccountDetailsJson(inspections: AccountInspection[]): void
 export function renderDoctorJson(
   inspections: AccountInspection[],
   summary: ReturnType<typeof summarizeHealth>,
-  options: HealthCheckOptions
+  options: HealthCheckOptions,
+  invalidFiles: string[]
 ): void {
   const payload = {
     generatedAt: new Date().toISOString(),
     thresholds: options,
+    invalidFiles,
     totals: {
       accounts: inspections.length,
       ok: summary.okCount,
@@ -124,7 +126,8 @@ export function renderDoctorJson(
 export function renderDoctorReport(
   inspections: AccountInspection[],
   summary: ReturnType<typeof summarizeHealth>,
-  options: HealthCheckOptions
+  options: HealthCheckOptions,
+  invalidFiles: string[]
 ): void {
   process.stdout.write("Account health check\n");
   process.stdout.write(
@@ -134,6 +137,10 @@ export function renderDoctorReport(
     `Totals: ${summary.okCount} ok, ${summary.warnCount} warnings, ${summary.errorCount} errors\n\n`
   );
 
+  if (invalidFiles.length > 0) {
+    process.stdout.write(`ERROR: Invalid account metadata in ${invalidFiles.join(", ")}.\n`);
+    if (summary.issues.length === 0) return;
+  }
   if (inspections.length === 0) {
     process.stdout.write("No accounts registered.\n");
     return;

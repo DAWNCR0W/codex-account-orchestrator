@@ -14,8 +14,16 @@ const npm = (...args) => execFileSync(process.execPath, [process.env.npm_execpat
 try {
   // Check the exact build that passed the tests, without running publish hooks.
   const [pack] = JSON.parse(npm('pack', '--ignore-scripts', '--json', '--pack-destination', temp));
+  const expected = fs.readdirSync(path.join(root, 'src'), { recursive: true })
+    .filter((file) => file.endsWith('.ts') && !file.endsWith('.d.ts'))
+    .flatMap((file) => {
+      const stem = 'dist/' + file.split(path.sep).join('/').slice(0, -3);
+      return [stem + '.js', stem + '.d.ts'];
+    });
+  const compiled = pack.files.map((entry) => entry.path).filter((file) => file.startsWith('dist/'));
+  assert.deepEqual(compiled.sort(), expected.sort(), 'Packed files do not match the TypeScript source tree');
   for (const { path: file } of pack.files) {
-    assert.match(file, /^(dist\/.+\.(js|d\.ts)|README(\.[a-z]+)?\.md|package\.json|LICENSE|CHANGELOG\.md)$/);
+    if (!file.startsWith('dist/')) assert.match(file, /^(README(\.[a-z]+)?\.md|package\.json|LICENSE|CHANGELOG\.md)$/);
   }
   npm('install', '--prefix', temp, '--ignore-scripts', '--no-fund', '--no-audit',
     '--no-package-lock', path.join(temp, pack.filename));
@@ -30,6 +38,7 @@ try {
     });
     assert.equal(run('--version').trim(), manifest.version);
     assert.deepEqual(JSON.parse(run('status', '--json')), []);
+    assert.deepEqual(JSON.parse(run('status', '--doctor', '--json')).invalidFiles, []);
     console.log('Verified installed ' + alias + ' ' + manifest.version);
   }
 } finally {

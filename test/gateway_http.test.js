@@ -166,3 +166,144 @@ test('empty responses and transient upstream failures produce valid final respon
   assert.equal(await response.text(), '');
   assert.equal(requests, 2);
 });
+
+test('a transient failure never replays a write request', async (t) => {
+  const methods = [];
+  const { request } = await fixture(t, (req, res) => {
+    methods.push(req.method);
+    req.resume();
+    res.writeHead(503);
+    res.end('temporarily unavailable');
+  }, { upstreamMaxRetries: 2, upstreamRetryBaseMs: 0 });
+  for (const method of ['POST', 'PATCH', 'PUT', 'DELETE']) {
+    const response = await request('/write', { method, body: 'value' });
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { error: 'temporarily unavailable' });
+  }
+  assert.deepEqual(methods, ['POST', 'PATCH', 'PUT', 'DELETE']);
+});
+
+test('a dropped connection after accepting a POST does not cause a replay', async (t) => {
+  let received = 0;
+  const { request } = await fixture(t, (req) => {
+    req.once('end', () => {
+      received++;
+      req.socket.destroy();
+    });
+    req.resume();
+  }, { upstreamMaxRetries: 2, upstreamRetryBaseMs: 0 });
+  const response = await request('/write', { method: 'POST', body: 'value' });
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { error: 'gateway_fetch_error' });
+  assert.equal(received, 1);
+});
+
+test('Retry-After is returned to the caller without an immediate retry', async (t) => {
+  let received = 0;
+  const { request } = await fixture(t, (req, res) => {
+    received++;
+    res.writeHead(req.url.endsWith('/busy') ? 503 : 429, { 'retry-after': '60' });
+    res.end('later');
+  }, { upstreamMaxRetries: 2, upstreamRetryBaseMs: 0 });
+  for (const [route, status] of [['/busy', 503], ['/limited', 429]]) {
+    const response = await request(route);
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get('retry-after'), '60');
+    assert.deepEqual(await response.json(), { error: 'later' });
+  }
+  assert.equal(received, 2);
+});
+
+test('passthrough traffic leaves local attempts, successes and failures untouched', async (t) => {
+  const { updateAccountStatus } = require('../dist/account_status_store');
+  const { request, dir } = await fixture(t, (req, res) => {
+    res.writeHead(req.url.endsWith('/ok') ? 200 : 403);
+    res.end('response');
+  });
+  const before = updateAccountStatus(dir, 'fixture', () => ({
+    lastAttemptAtMs: 100, lastSuccessAtMs: 50, lastError: 'prior', consecutiveFailures: 4
+  }));
+  for (const [route, status] of [['/ok', 200], ['/error', 403]]) {
+    const response = await request(route);
+    assert.equal(response.status, status);
+    await response.text();
+    assert.deepEqual(getAccountStatus(dir, 'fixture'), before);
+  }
+});
+
+test('HEAD health probes stay local and 304 responses retain cache validators', async (t) => {
+  const calls = [];
+  const { request } = await fixture(t, (req, res) => {
+    calls.push(req.url);
+    res.writeHead(304, { etag: '"abc"', 'cache-control': 'max-age=120' });
+    res.end();
+  });
+  const health = await request('/health', { method: 'HEAD' });
+  assert.equal(health.status, 200);
+  assert.equal(await health.text(), '');
+  const response = await request('/cached', { headers: { 'if-none-match': '"abc"' } });
+  assert.equal(response.status, 304);
+  assert.equal(response.headers.get('etag'), '"abc"');
+  assert.equal(response.headers.get('cache-control'), 'max-age=120');
+  assert.equal(await response.text(), '');
+  assert.deepEqual(calls, ['/api/cached']);
+});
+
+test('error bodies are bounded after decompression', async (t) => {
+  const { request } = await fixture(t, (req, res) => {
+    res.writeHead(400, { 'content-encoding': 'gzip' });
+    res.end(gzipSync('x'.repeat(65537)));
+  });
+  const response = await request('/large-error');
+  assert.equal(response.status, 400);
+  const body = await response.text();
+  assert.ok(body.length < 100);
+  assert.deepEqual(JSON.parse(body), { error: 'upstream_error_body_too_large' });
+});
+
+test('an idle success stream is closed on both sides of the gateway', { timeout: 8000 }, async (t) => {
+  let closed;
+  const disconnected = new Promise((resolve) => { closed = resolve; });
+  const { request } = await fixture(t, (req, res) => {
+    res.once('close', closed);
+    res.write('partial');
+  }, { requestTimeoutMs: 1000 });
+  const response = await request('/stalled');
+  assert.equal(response.status, 200);
+  await assert.rejects(response.text(), { name: 'TypeError' });
+  await disconnected;
+});
+
+test('active streams can span more than one idle interval', { timeout: 8000 }, async (t) => {
+  const { request } = await fixture(t, (req, res) => {
+    res.write('first');
+    const middle = setTimeout(() => res.write('middle'), 600);
+    const last = setTimeout(() => res.end('last'), 1200);
+    res.once('close', () => {
+      clearTimeout(middle);
+      clearTimeout(last);
+    });
+  }, { requestTimeoutMs: 1000 });
+  const response = await request('/active');
+  assert.equal(await response.text(), 'firstmiddlelast');
+});
+
+test('a GET request with a body is rejected before forwarding', async (t) => {
+  let received = 0;
+  const { base } = await fixture(t, (req, res) => {
+    received++;
+    res.end();
+  });
+  const status = await new Promise((resolve, reject) => {
+    const request = http.request(base + '/unexpected', {
+      method: 'GET', headers: { 'content-length': 1 }, signal: AbortSignal.timeout(5000)
+    }, (res) => {
+      res.resume();
+      resolve(res.statusCode);
+    });
+    request.on('error', reject);
+    request.end('x');
+  });
+  assert.equal(status, 400);
+  assert.equal(received, 0);
+});

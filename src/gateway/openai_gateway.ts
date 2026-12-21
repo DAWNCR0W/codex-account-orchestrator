@@ -3,7 +3,7 @@ import { URL } from "url";
 
 import { AccountPool, AccountState } from "./account_pool";
 import { GatewayConfig } from "./gateway_config";
-import { connectionHeaders, readBody, streamResponse } from "./http_transport";
+import { connectionHeaders, readBody, readErrorText, streamResponse } from "./http_transport";
 import { TokenPair, deriveTokenDetails } from "./token_utils";
 
 const TOKEN_REFRESH_BUFFER_SECONDS = 90;
@@ -30,7 +30,7 @@ export class OpenAiGateway {
     req.once("aborted", abortHandler);
     res.once("close", () => { if (!res.writableFinished) abortHandler(); });
 
-    if (req.method === "GET" && url.pathname === "/health") {
+    if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ status: "ok" }));
       return;
@@ -41,6 +41,11 @@ export class OpenAiGateway {
       req.resume();
       res.writeHead(413, { "content-type": "application/json", connection: "close" });
       res.end(JSON.stringify({ error: "request_too_large" }));
+      return;
+    }
+    if (body.length && (req.method === "GET" || req.method === "HEAD")) {
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "unexpected_request_body" }));
       return;
     }
     if (process.env.CAO_DEBUG_HEADERS === "1") {
@@ -72,6 +77,7 @@ export class OpenAiGateway {
         `Gateway: ${req.method ?? "REQ"} -> ${selected.name}\n`
       );
 
+      if (this.config.overrideAuth) this.pool.markAttempt(selected);
       const response = await this.forwardRequest(selected, req, body, clientAbort.signal);
 
       if (response.aborted || clientAbort.signal.aborted) {
@@ -80,14 +86,16 @@ export class OpenAiGateway {
       }
 
       if (response.ok) {
-        await streamResponse(res, response.response!, clientAbort.signal);
-        if (res.writableFinished && !clientAbort.signal.aborted) this.pool.markSuccess(selected);
+        await streamResponse(res, response.response!, clientAbort.signal, this.config.requestTimeoutMs);
+        if (this.config.overrideAuth && res.writableFinished && !clientAbort.signal.aborted) {
+          this.pool.markSuccess(selected);
+        }
         return;
       }
 
       if (!this.config.overrideAuth) {
         // A client-supplied authorization failure does not belong to any local account.
-        await writeErrorResponse(res, response.status, response.bodyText);
+        writeErrorResponse(res, response);
         return;
       }
 
@@ -95,6 +103,10 @@ export class OpenAiGateway {
         excluded.add(selected.name);
         this.pool.markQuota(selected, this.config.cooldownSeconds, response.resetAtMs);
         this.pool.clearAssignment(sessionKey);
+        if (response.retryAfter !== undefined || response.status >= 500) {
+          writeErrorResponse(res, response);
+          return;
+        }
         process.stdout.write(`Gateway: quota hit, switching from ${selected.name}\n`);
         continue;
       }
@@ -111,7 +123,7 @@ export class OpenAiGateway {
         `Gateway: upstream error ${response.status} on ${selected.name}\n`
       );
 
-      await writeErrorResponse(res, response.status, response.bodyText);
+      writeErrorResponse(res, response);
       return;
     }
 
@@ -122,7 +134,6 @@ export class OpenAiGateway {
     const sticky = this.pool.getStickyAccount(sessionKey);
 
     if (sticky && !excluded.has(sticky.name) && sticky.cooldownUntilMs <= Date.now()) {
-      this.pool.markAttempt(sticky);
       return sticky;
     }
 
@@ -130,7 +141,6 @@ export class OpenAiGateway {
 
     if (picked) {
       this.pool.assignAccount(sessionKey, picked.name);
-      this.pool.markAttempt(picked);
     }
 
     return picked;
@@ -222,8 +232,15 @@ export class OpenAiGateway {
         };
       }
 
+      if (response.ok || response.status === 304) {
+        return { ok: true, status: response.status, response, quota: false, authFailure: false };
+      }
+
+      const retryAfter = connectionHeaders(response.headers.get("connection")).has("retry-after")
+        ? undefined
+        : response.headers.get("retry-after") ?? undefined;
       const errorBody = await tryReadErrorBody(response);
-      if (errorBody?.quota) {
+      if (errorBody.quota) {
         return {
           ok: false,
           status: response.status,
@@ -231,28 +248,19 @@ export class OpenAiGateway {
           quota: true,
           retryable: false,
           resetAtMs: errorBody.resetAtMs,
+          retryAfter,
           bodyText: errorBody.rawText
         };
       }
 
-      if (!response.ok) {
-        const retryable = isRetryableStatus(response.status);
-        return {
-          ok: false,
-          status: response.status,
-          authFailure: false,
-          quota: false,
-          retryable,
-          bodyText: errorBody?.rawText
-        };
-      }
-
       return {
-        ok: true,
+        ok: false,
         status: response.status,
-        response,
+        authFailure: false,
         quota: false,
-        authFailure: false
+        retryable: retryAfter === undefined && isRetryableStatus(response.status),
+        retryAfter,
+        bodyText: errorBody.rawText
       };
     } catch {
       if (controller.signal.aborted) {
@@ -297,7 +305,9 @@ export class OpenAiGateway {
     body: Buffer,
     externalSignal?: AbortSignal
   ): Promise<ForwardResult> {
-    const maxRetries = normalizeRetryCount(this.config.upstreamMaxRetries);
+    // A failed response does not tell us whether a write already took effect.
+    const safe = method === "GET" || method === "HEAD" || method === "OPTIONS";
+    const maxRetries = safe ? normalizeRetryCount(this.config.upstreamMaxRetries) : 0;
     const baseDelayMs = Math.max(0, this.config.upstreamRetryBaseMs);
     const maxDelayMs = Math.max(baseDelayMs, this.config.upstreamRetryMaxMs);
     const jitterMs = Math.max(0, this.config.upstreamRetryJitterMs);
@@ -425,6 +435,7 @@ interface ForwardResult {
   authFailure: boolean;
   aborted?: boolean;
   retryable?: boolean;
+  retryAfter?: string;
   bodyText?: string;
 }
 
@@ -531,10 +542,11 @@ function shouldForceQuota(accountName: string): boolean {
     .includes(accountName);
 }
 
-async function writeErrorResponse(res: ServerResponse, status: number, bodyText?: string): Promise<void> {
+function writeErrorResponse(res: ServerResponse, { status, bodyText, retryAfter }: ForwardResult): void {
   if (res.headersSent || res.writableEnded || res.destroyed) {
     return;
   }
+  if (retryAfter !== undefined) res.setHeader("retry-after", retryAfter);
   res.writeHead(status, { "content-type": "application/json" });
   if (!bodyText) {
     res.end("{}");
@@ -571,12 +583,8 @@ function buildTargetUrl(baseUrl: string, requestPath: string): URL {
 
 async function tryReadErrorBody(
   response: Response
-): Promise<{ quota: boolean; resetAtMs?: number; rawText: string } | undefined> {
-  if (response.ok) {
-    return undefined;
-  }
-
-  const rawText = await response.text();
+): Promise<{ quota: boolean; resetAtMs?: number; rawText: string }> {
+  const rawText = await readErrorText(response);
 
   try {
     const parsed = JSON.parse(rawText) as {

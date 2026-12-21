@@ -26,10 +26,33 @@ export async function readBody(req: IncomingMessage, limit: number): Promise<Buf
   return Buffer.concat(chunks, size);
 }
 
+/** Fetch may decompress error bodies, so enforce the limit on the decoded stream. */
+export async function readErrorText(response: Response): Promise<string> {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return Buffer.concat(chunks, size).toString("utf8");
+      size += value.byteLength;
+      if (size > 64 * 1024) {
+        await reader.cancel();
+        return "upstream_error_body_too_large";
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export async function streamResponse(
   res: ServerResponse,
   upstream: Response,
-  signal: AbortSignal
+  signal: AbortSignal,
+  idleTimeoutMs: number
 ): Promise<void> {
   if (signal.aborted || res.headersSent || res.writableEnded || res.destroyed) {
     await upstream.body?.cancel();
@@ -53,6 +76,16 @@ export async function streamResponse(
     return;
   }
 
-  // pipeline handles backpressure and cancels a stalled reader on disconnect.
-  await pipeline(Readable.fromWeb(upstream.body), res, { signal });
+  // Keep long-lived streams open while they make progress. Bound silent ones.
+  const source = Readable.fromWeb(upstream.body);
+  const idle = setTimeout(() => source.destroy(new Error("Upstream stream timed out.")), idleTimeoutMs);
+  idle.unref();
+  const reset = () => idle.refresh();
+  source.on("data", reset);
+  try {
+    await pipeline(source, res, { signal });
+  } finally {
+    clearTimeout(idle);
+    source.off("data", reset);
+  }
 }

@@ -163,16 +163,9 @@ export class AccountPool {
   }
 
   updateTokens(account: AccountState, tokens: TokenPair): void {
+    // A local credential update does not mean the request has succeeded.
     persistTokens(account.accountDir, tokens);
     account.tokens = tokens;
-
-    updateAccountStatus(this.baseDir, account.name, (previous) => ({
-      ...previous,
-      lastSuccessAtMs: Date.now(),
-      consecutiveFailures: 0,
-      cooldownUntilMs: undefined,
-      lastError: undefined
-    }));
   }
 
   isTokenFresh(account: AccountState, bufferSeconds: number): boolean {
@@ -229,5 +222,8 @@ function persistTokens(accountDir: string, tokens: TokenPair): void {
     last_refresh: new Date().toISOString()
   };
 
+  if (!isAccountFile(data) || !data.tokens.refresh_token?.trim() || !fs.existsSync(authPath)) {
+    throw new Error("Cannot safely update the local account file.");
+  }
   writeJsonFile(authPath, data);
 }

@@ -105,3 +105,19 @@ test('gateway status respects stored cooldowns and skips malformed accounts', (t
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /alpha \(cooldown/);
 });
+
+test('a failed local update cannot overwrite a file or recreate a removed account', (t) => {
+  const dir = tempDir(t);
+  addAccount(dir, 'alpha');
+  const file = path.join(dir, 'alpha', 'auth.json');
+  const original = JSON.stringify({ tokens: { access_token: 'test', refresh_token: 'test' } });
+  fs.writeFileSync(file, original);
+  const pool = AccountPool.loadFromRegistry(dir);
+  const [account] = pool.getAccounts();
+  assert.throws(() => pool.updateTokens(account, { accessToken: 'incomplete' }));
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  assert.equal(getAccountStatus(dir, 'alpha').lastSuccessAtMs, undefined);
+  removeAccount(dir, 'alpha', true);
+  assert.throws(() => pool.updateTokens(account, account.tokens));
+  assert.equal(fs.existsSync(file), false);
+});

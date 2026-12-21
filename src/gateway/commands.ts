@@ -79,13 +79,6 @@ export function registerGatewayCommands(program: Command): void {
       const appEnv = options.appEnv && process.platform === "darwin"
         ? applyLaunchctlEnv("OPENAI_BASE_URL", clientUrl)
         : undefined;
-      process.stdout.write(`Gateway started on ${clientUrl} (upstream ${new URL(config.baseUrl).origin})\n`);
-      if (appEnv?.applied) {
-        process.stdout.write("Exported OPENAI_BASE_URL for GUI apps. Restart Codex Desktop to apply it.\n");
-      } else if (appEnv) {
-        process.stderr.write("Warning: failed to export OPENAI_BASE_URL via launchctl.\n");
-      }
-
       let stopping = false;
       const stop = (): void => {
         if (stopping) return;
@@ -101,11 +94,19 @@ export function registerGatewayCommands(program: Command): void {
       };
       process.on("SIGINT", stop);
       process.on("SIGTERM", stop);
+      process.on("SIGHUP", stop);
       server.on("error", () => {
         process.stderr.write("Gateway server error.\n");
         process.exitCode = 1;
         stop();
       });
+
+      process.stdout.write(`Gateway started on ${clientUrl} (upstream ${new URL(config.baseUrl).origin})\n`);
+      if (appEnv?.applied) {
+        process.stdout.write("Exported OPENAI_BASE_URL for GUI apps. Restart Codex Desktop to apply it.\n");
+      } else if (appEnv) {
+        process.stderr.write("Warning: failed to export OPENAI_BASE_URL via launchctl.\n");
+      }
     });
 
   gateway

@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -31,6 +32,18 @@ function isShim(file: string): boolean {
   }
 }
 
+function checksumLine(body: string): string {
+  return "# CAO SHA256 " + createHash("sha256").update(body).digest("hex") + "\n";
+}
+
+function hasLocalEdits(contents: Buffer): boolean {
+  const text = contents.toString("utf8").slice(SHIM_HEADER.length);
+  const body = text.slice(text.indexOf("\n") + 1);
+  if (text.startsWith("# CAO SHA256 ")) return text !== checksumLine(body) + body;
+  // Older generated shims contained just two assignments and exec.
+  return !/^REAL_CODEX=[^\n]+\nexport OPENAI_BASE_URL=[^\n]+\nexec "\$REAL_CODEX" "\$@"\n$/.test(text);
+}
+
 function shellLiteral(value: string): string {
   return "'" + value.replace(/'/g, "'\\''") + "'";
 }
@@ -42,18 +55,20 @@ export function enableGatewayShim(baseUrl: string): ShimResult {
     throw new Error("Refusing to replace an existing executable or link at " + shimPath);
   }
   const previous = existing ? fs.readFileSync(shimPath) : undefined;
+  if (previous && hasLocalEdits(previous)) {
+    throw new Error("The Codex shim has local edits. Run cao gateway disable to save them before enabling again.");
+  }
   const directories = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean)
     .map((entry) => path.resolve(entry));
   const realCodexPath = resolveCodexPath(directories);
-  const script = [
-    SHIM_HEADER.trimEnd(),
+  const body = [
     "REAL_CODEX=" + shellLiteral(realCodexPath),
     "export OPENAI_BASE_URL=" + shellLiteral(baseUrl),
     'exec "$REAL_CODEX" "$@"',
     ""
   ].join("\n");
 
-  writeFileAtomic(shimPath, script, 0o755);
+  writeFileAtomic(shimPath, SHIM_HEADER + checksumLine(body) + body, 0o755);
   return {
     shimPath,
     realCodexPath,
@@ -72,6 +87,12 @@ export function enableGatewayShim(baseUrl: string): ShimResult {
 export function disableGatewayShim(): boolean {
   const shimPath = getShimPath();
   if (!isShim(shimPath)) return false;
+  const contents = fs.readFileSync(shimPath);
+  if (hasLocalEdits(contents)) {
+    const saved = shimPath + ".cao-edits-" + randomUUID();
+    fs.writeFileSync(saved, contents, { flag: "wx", mode: 0o600 });
+    process.stderr.write("Warning: saved the modified Codex shim to " + saved + ".\n");
+  }
   fs.unlinkSync(shimPath);
   return true;
 }

@@ -145,3 +145,34 @@ test('invalid saved settings cannot silently change the listener or the authoriz
   assert.equal(run.status, 1);
   assert.equal(run.stdout, '');
 });
+
+test('terminal hangup shuts down the listener and restores the macOS app environment',
+  { timeout: 15000, skip: process.platform === 'win32' }, async (t) => {
+    const dir = fixture(t);
+    const reserved = await listen(t);
+    const port = reserved.address().port;
+    await new Promise((resolve) => reserved.close(resolve));
+    const value = path.join(dir, 'app-env');
+    fs.writeFileSync(value, 'previous');
+    // The child has no system directories on PATH. Only this fixture can run.
+    fs.writeFileSync(path.join(dir, 'launchctl'), [
+      '#!/bin/sh',
+      'case "$1" in',
+      '  getenv) /bin/cat "$HOME/app-env" ;;',
+      '  setenv) printf "%s" "$3" > "$HOME/app-env" ;;',
+      '  *) exit 1 ;;',
+      'esac'
+    ].join('\n'), { mode: 0o755 });
+    const child = spawn(process.execPath, [cliPath, '--data-dir', dir, 'gateway', 'start', '--port', String(port)], {
+      env: { HOME: dir, PATH: dir }, timeout: 10000, killSignal: 'SIGKILL'
+    });
+    t.after(() => { if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL'); });
+    const closed = once(child, 'close');
+    const [message] = await Promise.race([once(child.stdout, 'data'), closed]);
+    assert.match(String(message), /Gateway started/);
+    const active = process.platform === 'darwin' ? 'http://127.0.0.1:' + port : 'previous';
+    assert.equal(fs.readFileSync(value, 'utf8'), active);
+    child.kill('SIGHUP');
+    assert.deepEqual(await closed, [0, null]);
+    assert.equal(fs.readFileSync(value, 'utf8'), 'previous');
+  });

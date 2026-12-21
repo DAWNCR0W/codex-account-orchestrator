@@ -190,3 +190,33 @@ test('legacy installations with a single fingerprint or just a backup still rest
   assert.match(disabled.stderr, /cao-edits-/);
   assert.equal(fs.readFileSync(config, 'utf8'), original);
 });
+
+test('a locally edited shim survives re-enable and is saved before removal', (t) => {
+  const { config, shim, command } = setup(t);
+  assert.equal(command('enable').status, 0);
+  const installed = fs.readFileSync(config, 'utf8');
+  const modified = fs.readFileSync(shim, 'utf8').replace('4319', '6123');
+  fs.writeFileSync(shim, modified);
+  const result = command('enable', '--base-url', 'http://localhost:5555');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /shim has local edits/);
+  assert.equal(fs.readFileSync(shim, 'utf8'), modified);
+  assert.equal(fs.readFileSync(config, 'utf8'), installed);
+  const disabled = command('disable');
+  assert.equal(disabled.status, 0);
+  assert.match(disabled.stderr, /codex\.cao-edits-/);
+  const saved = fs.readdirSync(path.dirname(shim)).find((name) => name.startsWith('codex.cao-edits-'));
+  assert.equal(fs.readFileSync(path.join(path.dirname(shim), saved), 'utf8'), modified);
+  assert.equal(fs.existsSync(shim), false);
+});
+
+test('an unmodified legacy shim can be upgraded and removed cleanly', (t) => {
+  const { shim, command } = setup(t);
+  fs.writeFileSync(shim, [
+    '#!/usr/bin/env bash', '# CAO GATEWAY SHIM', 'REAL_CODEX="/old/path/codex"',
+    'export OPENAI_BASE_URL="http://localhost:4319"', 'exec "$REAL_CODEX" "$@"', ''
+  ].join('\n'), { mode: 0o755 });
+  assert.equal(command('enable').status, 0);
+  assert.equal(command('disable').status, 0);
+  assert.deepEqual(fs.readdirSync(path.dirname(shim)), []);
+});

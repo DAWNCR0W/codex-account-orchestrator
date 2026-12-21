@@ -109,14 +109,20 @@ export function summarizeHealth(
   nowMs = Date.now()
 ): HealthSummary {
   const issues: HealthIssue[] = [];
+  let warnCount = 0;
+  let errorCount = 0;
 
   for (const inspection of inspections) {
-    issues.push(...evaluateAccountHealth(inspection, options, nowMs));
+    const accountIssues = evaluateAccountHealth(inspection, options, nowMs);
+    issues.push(...accountIssues);
+    if (accountIssues.some((issue) => issue.severity === "error")) {
+      errorCount += 1;
+    } else if (accountIssues.length > 0) {
+      warnCount += 1;
+    }
   }
 
-  const warnCount = issues.filter((issue) => issue.severity === "warn").length;
-  const errorCount = issues.filter((issue) => issue.severity === "error").length;
-  const okCount = inspections.length - new Set(issues.map((issue) => issue.account)).size;
+  const okCount = inspections.length - warnCount - errorCount;
 
   return {
     issues,

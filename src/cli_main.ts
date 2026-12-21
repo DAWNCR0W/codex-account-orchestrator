@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 
 import { Command } from "commander";
+import { registerStatusCommands } from "./status_command";
+import { formatTimestampWithRelative } from "./status_output";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -17,11 +19,6 @@ import {
   setDefaultAccount,
   validateAccountName
 } from "./account_manager";
-import {
-  DEFAULT_HEALTH_OPTIONS,
-  summarizeHealth,
-  type HealthCheckOptions
-} from "./account_health";
 import { inspectAccounts, type AccountInspection } from "./account_inspector";
 import { updateAccountStatus } from "./account_status_store";
 import { isCodexLoggedIn, runCodexLogin } from "./codex_auth";
@@ -43,27 +40,11 @@ interface AddOptions {
   deviceAuth: boolean;
 }
 
-interface StatusOptions {
-  json: boolean;
-  compact: boolean;
-  pretty: boolean;
-  doctor: boolean;
-  report?: string | boolean;
-  full: boolean;
-  expiresWithinHours: string;
-  maxFailures: string;
-}
-
 interface ImportCodexAuthOptions {
   source: string;
   overwrite: boolean;
   current?: string;
   default?: string;
-}
-
-interface DoctorOptions {
-  expiresWithinHours: string;
-  maxFailures: string;
 }
 
 interface RunOptions {
@@ -96,6 +77,7 @@ const program = new Command();
 
 program
   .name("codex-account-orchestrator")
+  .version(require("../package.json").version)
   .description("Codex OAuth account fallback orchestrator")
   .option("--data-dir <path>", "Custom data directory");
 
@@ -170,8 +152,7 @@ program
 
     const inspections = inspectAccounts(baseDir);
     if (inspections.length === 0) {
-      process.stdout.write("No accounts registered. Use `cao add <name>` first.\n");
-      return;
+      throw new Error("No accounts registered. Use `cao add <name>` first.");
     }
 
     const resolved = name ?? (await promptForAccountSelection(inspections));
@@ -201,147 +182,7 @@ program
     process.stdout.write(`${registry.default_account}\n`);
   });
 
-program
-  .command("status")
-  .description("Show account status, health checks, and reports")
-  .option("--json", "Output account status as JSON")
-  .option("--compact", "Output a compact one-line summary per account")
-  .option("--pretty", "Render a framed dashboard view")
-  .option("--full", "Output the verbose multi-line status view")
-  .option("--doctor", "Run health checks (exit codes)")
-  .option("--report [format]", "Generate a report (md or json)")
-  .option(
-    "--expires-within-hours <hours>",
-    "Warn when tokens expire within this window (doctor only)",
-    `${DEFAULT_HEALTH_OPTIONS.expiresWithinHours}`
-  )
-  .option(
-    "--max-failures <count>",
-    "Warn when consecutive failures exceed this count (doctor only)",
-    `${DEFAULT_HEALTH_OPTIONS.maxFailures}`
-  )
-  .action((options: StatusOptions) => {
-    const baseDir = getBaseDir(program.opts().dataDir);
-    ensureBaseDir(baseDir);
-    const inspections = inspectAccounts(baseDir);
-
-    if (inspections.length === 0) {
-      process.stdout.write("No accounts registered. Use `cao add <name>` first.\n");
-      return;
-    }
-
-    if (options.report !== undefined) {
-      const format = normalizeReportFormat(options.report);
-
-      if (format === "json") {
-        renderAccountReportJson(inspections);
-        return;
-      }
-
-      renderAccountReportMarkdown(inspections);
-      return;
-    }
-
-    if (options.doctor) {
-      const healthOptions = normalizeHealthOptions(options);
-      const summary = summarizeHealth(inspections, healthOptions);
-
-      if (options.json) {
-        renderDoctorJson(inspections, summary, healthOptions);
-        process.exitCode = summary.errorCount > 0 ? 2 : summary.warnCount > 0 ? 1 : 0;
-        return;
-      }
-
-      renderDoctorReport(inspections, summary, healthOptions);
-      process.exitCode = summary.errorCount > 0 ? 2 : summary.warnCount > 0 ? 1 : 0;
-      return;
-    }
-
-    if (options.json) {
-      renderAccountDetailsJson(inspections);
-      return;
-    }
-
-    if (options.compact) {
-      renderAccountCompact(inspections);
-      return;
-    }
-
-    if (options.full) {
-      renderAccountDetails(inspections);
-      return;
-    }
-
-    if (options.pretty || process.stdout.isTTY) {
-      renderAccountPretty(inspections, baseDir);
-      return;
-    }
-
-    renderAccountCompact(inspections);
-  });
-
-program
-  .command("doctor")
-  .description("Deprecated. Use `cao status --doctor` instead.")
-  .option("--json", "Output health check results as JSON")
-  .option(
-    "--expires-within-hours <hours>",
-    "Warn when tokens expire within this window",
-    `${DEFAULT_HEALTH_OPTIONS.expiresWithinHours}`
-  )
-  .option(
-    "--max-failures <count>",
-    "Warn when consecutive failures exceed this count",
-    `${DEFAULT_HEALTH_OPTIONS.maxFailures}`
-  )
-  .action((options: DoctorOptions & { json: boolean }) => {
-    process.stderr.write("Warning: `cao doctor` is deprecated. Use `cao status --doctor`.\n");
-    const baseDir = getBaseDir(program.opts().dataDir);
-    ensureBaseDir(baseDir);
-    const inspections = inspectAccounts(baseDir);
-
-    if (inspections.length === 0) {
-      process.stdout.write("No accounts registered. Use `cao add <name>` first.\n");
-      return;
-    }
-
-    const healthOptions = normalizeHealthOptions(options);
-    const summary = summarizeHealth(inspections, healthOptions);
-
-    if (options.json) {
-      renderDoctorJson(inspections, summary, healthOptions);
-      process.exitCode = summary.errorCount > 0 ? 2 : summary.warnCount > 0 ? 1 : 0;
-      return;
-    }
-
-    renderDoctorReport(inspections, summary, healthOptions);
-    process.exitCode = summary.errorCount > 0 ? 2 : summary.warnCount > 0 ? 1 : 0;
-  });
-
-program
-  .command("report")
-  .description("Deprecated. Use `cao status --report` instead.")
-  .option("--format <format>", "Output format: md or json", "md")
-  .action((options: { format: string }) => {
-    process.stderr.write("Warning: `cao report` is deprecated. Use `cao status --report`.\n");
-    const baseDir = getBaseDir(program.opts().dataDir);
-    ensureBaseDir(baseDir);
-    const inspections = inspectAccounts(baseDir);
-
-    if (inspections.length === 0) {
-      process.stdout.write("No accounts registered. Use `cao add <name>` first.\n");
-      return;
-    }
-
-    const format = options.format.toLowerCase();
-
-    if (format === "json") {
-      renderAccountReportJson(inspections);
-      return;
-    }
-
-    renderAccountReportMarkdown(inspections);
-  });
+registerStatusCommands(program);
 
 const importCommand = program.command("import").description("Import accounts from other tools");
 
@@ -685,7 +526,11 @@ program
     await runWithFallback(options, baseDir, resolvedAccounts, codexArgs);
   });
 
-program.parse(process.argv);
+program.parseAsync(process.argv).catch((error: unknown) => {
+  const message = error instanceof Error ? error.message : "Unexpected failure.";
+  process.stderr.write(`Error: ${message}\n`);
+  process.exitCode = 1;
+});
 
 function resolveAccounts(ordered: string[], requested?: string): string[] {
   if (!requested) {
@@ -727,34 +572,11 @@ function getAuthFilePath(accountDir: string): string {
   return path.join(accountDir, AUTH_FILE_NAME);
 }
 
-function normalizeHealthOptions(options: DoctorOptions): HealthCheckOptions {
-  const expiresWithinHours = Number.parseInt(options.expiresWithinHours, 10);
-  const maxFailures = Number.parseInt(options.maxFailures, 10);
-
-  return {
-    expiresWithinHours: Number.isNaN(expiresWithinHours)
-      ? DEFAULT_HEALTH_OPTIONS.expiresWithinHours
-      : Math.max(1, expiresWithinHours),
-    maxFailures: Number.isNaN(maxFailures)
-      ? DEFAULT_HEALTH_OPTIONS.maxFailures
-      : Math.max(1, maxFailures)
-  };
-}
-
-function normalizeReportFormat(value: string | boolean | undefined): "md" | "json" {
-  if (typeof value === "string" && value.toLowerCase() === "json") {
-    return "json";
-  }
-
-  return "md";
-}
-
 async function promptForAccountSelection(
   inspections: AccountInspection[]
 ): Promise<string | undefined> {
   if (!process.stdin.isTTY) {
-    process.stderr.write("No TTY available. Please provide an account name.\n");
-    return undefined;
+    throw new Error("No TTY available. Please provide an account name.");
   }
 
   process.stdout.write("Select an account:\n");
@@ -772,26 +594,15 @@ async function promptForAccountSelection(
     return undefined;
   }
 
-  const index = Number.parseInt(answer, 10);
-  if (!Number.isNaN(index)) {
-    const selected = inspections[index - 1];
-    return selected?.name;
-  }
-
-  try {
-    const normalized = validateAccountName(answer);
-    const exists = inspections.some((inspection) => inspection.name === normalized);
-
-    if (!exists) {
-      process.stderr.write(`Account not found: ${normalized}\n`);
-      return undefined;
+  if (/^\d+$/.test(answer)) {
+    const selected = inspections[Number(answer) - 1];
+    if (!selected) {
+      throw new Error("Selection is outside the account list.");
     }
-
-    return normalized;
-  } catch (error) {
-    process.stderr.write(`Invalid account name: ${(error as Error).message}\n`);
-    return undefined;
+    return selected.name;
   }
+
+  return validateAccountName(answer);
 }
 
 function findCodexAuthActiveAccount(sourceDir: string): string | undefined {
@@ -835,455 +646,6 @@ function renderAccountSummary(inspections: AccountInspection[]): void {
     const status = inspection.loggedIn ? "logged-in" : "not-logged-in";
     process.stdout.write(`${marker} ${inspection.name} (${status})\n`);
   }
-}
-
-function toAccountDetailRecord(
-  inspection: AccountInspection,
-  referenceMs: number
-): Record<string, unknown> {
-  const status = inspection.status ?? {};
-  const tokenExpiresAtMs = inspection.tokenDetails?.expiresAtMs;
-  const cooldownUntilMs = status.cooldownUntilMs;
-  const cooldownRemainingMs =
-    cooldownUntilMs && cooldownUntilMs > referenceMs ? cooldownUntilMs - referenceMs : 0;
-
-  return {
-    name: inspection.name,
-    isDefault: inspection.isDefault,
-    loggedIn: inspection.loggedIn,
-    accountId: inspection.accountId ?? null,
-    organizationId: inspection.tokenDetails?.organizationId ?? null,
-    tokenExpiresAtMs: tokenExpiresAtMs ?? null,
-    tokenExpiresAtIso: tokenExpiresAtMs ? new Date(tokenExpiresAtMs).toISOString() : null,
-    tokenExpiresInMs: tokenExpiresAtMs ? Math.max(0, tokenExpiresAtMs - referenceMs) : null,
-    lastRefreshAtMs: inspection.lastRefreshAtMs ?? null,
-    lastRefreshAtIso: inspection.lastRefreshAtMs
-      ? new Date(inspection.lastRefreshAtMs).toISOString()
-      : null,
-    lastAttemptAtMs: status.lastAttemptAtMs ?? null,
-    lastAttemptAtIso: status.lastAttemptAtMs
-      ? new Date(status.lastAttemptAtMs).toISOString()
-      : null,
-    lastSuccessAtMs: status.lastSuccessAtMs ?? null,
-    lastSuccessAtIso: status.lastSuccessAtMs
-      ? new Date(status.lastSuccessAtMs).toISOString()
-      : null,
-    lastQuotaAtMs: status.lastQuotaAtMs ?? null,
-    lastQuotaAtIso: status.lastQuotaAtMs
-      ? new Date(status.lastQuotaAtMs).toISOString()
-      : null,
-    cooldownUntilMs: cooldownUntilMs ?? null,
-    cooldownUntilIso: cooldownUntilMs
-      ? new Date(cooldownUntilMs).toISOString()
-      : null,
-    cooldownRemainingMs,
-    consecutiveFailures: status.consecutiveFailures ?? 0,
-    lastError: status.lastError ?? null,
-    accountDir: inspection.accountDir,
-    authFilePath: inspection.authFilePath
-  };
-}
-
-function renderAccountDetails(inspections: AccountInspection[], referenceMs = Date.now()): void {
-  const indent = "  ";
-
-  for (const inspection of inspections) {
-    const marker = inspection.isDefault ? "*" : " ";
-    const status = inspection.status ?? {};
-    const loginStatus = inspection.loggedIn ? "logged-in" : "not-logged-in";
-
-    process.stdout.write(`${marker} ${inspection.name}\n`);
-    process.stdout.write(`${indent}status: ${loginStatus}\n`);
-    process.stdout.write(`${indent}account_id: ${inspection.accountId ?? "(unknown)"}\n`);
-    process.stdout.write(
-      `${indent}organization_id: ${inspection.tokenDetails?.organizationId ?? "(unknown)"}\n`
-    );
-    process.stdout.write(
-      `${indent}token_expires_at: ${formatTimestampWithRelative(
-        inspection.tokenDetails?.expiresAtMs,
-        referenceMs
-      )}\n`
-    );
-    process.stdout.write(
-      `${indent}last_refresh_at: ${formatTimestampWithRelative(inspection.lastRefreshAtMs, referenceMs)}\n`
-    );
-    process.stdout.write(
-      `${indent}last_attempt_at: ${formatTimestampWithRelative(status.lastAttemptAtMs, referenceMs)}\n`
-    );
-    process.stdout.write(
-      `${indent}last_success_at: ${formatTimestampWithRelative(status.lastSuccessAtMs, referenceMs)}\n`
-    );
-    process.stdout.write(
-      `${indent}last_quota_at: ${formatTimestampWithRelative(status.lastQuotaAtMs, referenceMs)}\n`
-    );
-    process.stdout.write(
-      `${indent}cooldown_until: ${formatCooldown(status.cooldownUntilMs, referenceMs)}\n`
-    );
-    process.stdout.write(
-      `${indent}consecutive_failures: ${status.consecutiveFailures ?? 0}\n`
-    );
-    process.stdout.write(`${indent}last_error: ${status.lastError ?? "none"}\n`);
-    process.stdout.write(`${indent}account_dir: ${inspection.accountDir}\n`);
-    process.stdout.write("\n");
-  }
-}
-
-function renderAccountDetailsJson(inspections: AccountInspection[]): void {
-  const referenceMs = Date.now();
-  const payload = inspections.map((inspection) => toAccountDetailRecord(inspection, referenceMs));
-  process.stdout.write(JSON.stringify(payload, null, 2) + "\n");
-}
-
-function renderDoctorJson(
-  inspections: AccountInspection[],
-  summary: ReturnType<typeof summarizeHealth>,
-  options: HealthCheckOptions
-): void {
-  const payload = {
-    generatedAt: new Date().toISOString(),
-    thresholds: options,
-    totals: {
-      accounts: inspections.length,
-      ok: summary.okCount,
-      warnings: summary.warnCount,
-      errors: summary.errorCount
-    },
-    issues: summary.issues
-  };
-
-  process.stdout.write(JSON.stringify(payload, null, 2) + "\n");
-}
-
-function renderDoctorReport(
-  inspections: AccountInspection[],
-  summary: ReturnType<typeof summarizeHealth>,
-  options: HealthCheckOptions
-): void {
-  process.stdout.write("Account health check\n");
-  process.stdout.write(
-    `Thresholds: expires_within=${options.expiresWithinHours}h, max_failures=${options.maxFailures}\n`
-  );
-  process.stdout.write(
-    `Totals: ${summary.okCount} ok, ${summary.warnCount} warnings, ${summary.errorCount} errors\n\n`
-  );
-
-  if (summary.issues.length === 0) {
-    process.stdout.write("All accounts look healthy.\n");
-    return;
-  }
-
-  const issuesByAccount = new Map<string, typeof summary.issues>();
-  for (const issue of summary.issues) {
-    const list = issuesByAccount.get(issue.account) ?? [];
-    list.push(issue);
-    issuesByAccount.set(issue.account, list);
-  }
-
-  for (const inspection of inspections) {
-    const issues = issuesByAccount.get(inspection.name);
-    const marker = inspection.isDefault ? "*" : " ";
-
-    if (!issues || issues.length === 0) {
-      process.stdout.write(`${marker} ${inspection.name}: OK\n`);
-      continue;
-    }
-
-    const worstSeverity = issues.some((issue) => issue.severity === "error") ? "ERROR" : "WARN";
-    process.stdout.write(`${marker} ${inspection.name}: ${worstSeverity}\n`);
-
-    for (const issue of issues) {
-      process.stdout.write(`  - [${issue.severity}] ${issue.code}: ${issue.message}\n`);
-    }
-  }
-}
-
-function renderAccountReportMarkdown(inspections: AccountInspection[]): void {
-  const referenceMs = Date.now();
-  const header = [
-    "| Account | Default | Login | Token Expires | Cooldown | Last Quota | Failures |",
-    "| --- | --- | --- | --- | --- | --- | --- |"
-  ];
-
-  const rows = inspections.map((inspection) => {
-    const status = inspection.status ?? {};
-    const login = inspection.loggedIn ? "logged-in" : "not-logged-in";
-    const expires = formatExpiryShort(inspection.tokenDetails?.expiresAtMs, referenceMs);
-    const cooldown = formatCooldownShort(status.cooldownUntilMs, referenceMs);
-    const lastQuota = formatRelativeShort(status.lastQuotaAtMs, referenceMs);
-
-    return `| ${inspection.name} | ${inspection.isDefault ? "yes" : "no"} | ${login} | ${expires} | ${cooldown} | ${lastQuota} | ${status.consecutiveFailures ?? 0} |`;
-  });
-
-  process.stdout.write(`# CAO Account Report\n\n`);
-  process.stdout.write(`Generated: ${new Date(referenceMs).toISOString()}\n\n`);
-  process.stdout.write(header.join("\n") + "\n");
-  process.stdout.write(rows.join("\n") + "\n");
-}
-
-function renderAccountReportJson(inspections: AccountInspection[]): void {
-  const referenceMs = Date.now();
-  const payload = inspections.map((inspection) => toAccountDetailRecord(inspection, referenceMs));
-  process.stdout.write(
-    JSON.stringify(
-      {
-        generatedAt: new Date(referenceMs).toISOString(),
-        accounts: payload
-      },
-      null,
-      2
-    ) + "\n"
-  );
-}
-
-function renderAccountPretty(inspections: AccountInspection[], baseDir: string): void {
-  const referenceMs = Date.now();
-  const health = summarizeHealth(inspections, DEFAULT_HEALTH_OPTIONS, referenceMs);
-  const width = resolvePrettyWidth();
-  const title = "CAO Status";
-
-  writeBoxTop(width, title);
-  writeBoxLine(width, `Generated: ${new Date(referenceMs).toISOString()}`);
-  writeBoxLine(width, `Base dir: ${truncateMiddle(baseDir, width - 4)}`);
-  writeBoxLine(
-    width,
-    `Accounts: ${inspections.length} (ok ${health.okCount}, warn ${health.warnCount}, error ${health.errorCount})`
-  );
-  writeBoxDivider(width, "Accounts");
-
-  const issuesByAccount = new Map<string, string[]>();
-  for (const issue of health.issues) {
-    const list = issuesByAccount.get(issue.account) ?? [];
-    list.push(`[${issue.severity}] ${issue.code}`);
-    issuesByAccount.set(issue.account, list);
-  }
-
-  for (const inspection of inspections) {
-    const status = inspection.status ?? {};
-    const marker = inspection.isDefault ? "*" : " ";
-    const loginStatus = inspection.loggedIn ? "logged-in" : "not-logged-in";
-    const expires = formatExpiryShort(inspection.tokenDetails?.expiresAtMs, referenceMs);
-    const cooldown = formatCooldownShort(status.cooldownUntilMs, referenceMs);
-    const lastQuota = formatRelativeShort(status.lastQuotaAtMs, referenceMs);
-    const failures = status.consecutiveFailures ?? 0;
-    const issues = issuesByAccount.get(inspection.name);
-    const statusBadge = colorStatusBadge(inspection, issues);
-
-    const summary = `${marker} ${inspection.name} ${statusBadge} | expires: ${expires} | cooldown: ${cooldown} | last_quota: ${lastQuota} | failures: ${failures}`;
-    writeBoxLine(width, summary);
-
-    if (issues && issues.length > 0) {
-      writeBoxLine(width, `  issues: ${issues.join(", ")}`);
-    }
-
-    writeBoxLine(width, `  login: ${loginStatus} | account_id: ${inspection.accountId ?? "unknown"}`);
-  }
-
-  writeBoxBottom(width);
-}
-
-function renderAccountCompact(inspections: AccountInspection[]): void {
-  const referenceMs = Date.now();
-
-  for (const inspection of inspections) {
-    const marker = inspection.isDefault ? "*" : " ";
-    const status = inspection.status ?? {};
-    const loginStatus = inspection.loggedIn ? "logged-in" : "not-logged-in";
-    const expires = formatExpiryShort(inspection.tokenDetails?.expiresAtMs, referenceMs);
-    const lastQuota = formatRelativeShort(status.lastQuotaAtMs, referenceMs);
-    const cooldown = formatCooldownShort(status.cooldownUntilMs, referenceMs);
-
-    process.stdout.write(
-      `${marker} ${inspection.name} (${loginStatus}) | expires: ${expires} | cooldown: ${cooldown} | last_quota: ${lastQuota} | failures: ${status.consecutiveFailures ?? 0}\n`
-    );
-  }
-}
-
-function resolvePrettyWidth(): number {
-  if (!process.stdout.isTTY) {
-    return 88;
-  }
-
-  const columns = process.stdout.columns ?? 88;
-  return Math.min(Math.max(columns, 72), 120);
-}
-
-function stripAnsi(value: string): string {
-  return value.replace(/\x1B\[[0-9;]*m/g, "");
-}
-
-function truncateMiddle(value: string, maxLength: number): string {
-  if (value.length <= maxLength) {
-    return value;
-  }
-
-  if (maxLength <= 5) {
-    return value.slice(0, maxLength);
-  }
-
-  const head = Math.ceil((maxLength - 1) / 2);
-  const tail = Math.floor((maxLength - 1) / 2);
-  return `${value.slice(0, head)}…${value.slice(value.length - tail)}`;
-}
-
-function truncateTail(value: string, maxLength: number): string {
-  if (value.length <= maxLength) {
-    return value;
-  }
-
-  if (maxLength <= 1) {
-    return value.slice(0, maxLength);
-  }
-
-  return `${value.slice(0, maxLength - 1)}…`;
-}
-
-function padLine(content: string, width: number): string {
-  const visibleLength = stripAnsi(content).length;
-  const maxContent = width - 4;
-  const safeContent =
-    visibleLength > maxContent ? truncateTail(stripAnsi(content), maxContent) : content;
-  const paddedLength = stripAnsi(safeContent).length;
-  const padding = Math.max(0, maxContent - paddedLength);
-  return `│ ${safeContent}${" ".repeat(padding)} │`;
-}
-
-function writeBoxTop(width: number, title: string): void {
-  const line = "─".repeat(width - 2);
-  const label = ` ${title} `;
-  const start = Math.max(0, Math.floor((line.length - label.length) / 2));
-  const withLabel = line.slice(0, start) + label + line.slice(start + label.length);
-  process.stdout.write(`┌${withLabel}┐\n`);
-}
-
-function writeBoxDivider(width: number, label?: string): void {
-  if (!label) {
-    process.stdout.write(`├${"─".repeat(width - 2)}┤\n`);
-    return;
-  }
-
-  const line = "─".repeat(width - 2);
-  const title = ` ${label} `;
-  const start = Math.max(0, Math.floor((line.length - title.length) / 2));
-  const withLabel = line.slice(0, start) + title + line.slice(start + title.length);
-  process.stdout.write(`├${withLabel}┤\n`);
-}
-
-function writeBoxLine(width: number, content: string): void {
-  process.stdout.write(`${padLine(content, width)}\n`);
-}
-
-function writeBoxBottom(width: number): void {
-  process.stdout.write(`└${"─".repeat(width - 2)}┘\n`);
-}
-
-function colorStatusBadge(inspection: AccountInspection, issues?: string[]): string {
-  const useColor = process.stdout.isTTY && !process.env.NO_COLOR;
-  const severity = issues?.some((issue) => issue.includes("[error]"))
-    ? "error"
-    : issues?.length
-      ? "warn"
-      : inspection.loggedIn
-        ? "ok"
-        : "error";
-
-  const text = severity === "ok" ? "OK" : severity === "warn" ? "WARN" : "ERROR";
-
-  if (!useColor) {
-    return `[${text}]`;
-  }
-
-  const color =
-    severity === "ok" ? "\x1b[32m" : severity === "warn" ? "\x1b[33m" : "\x1b[31m";
-  return `${color}[${text}]\x1b[0m`;
-}
-
-function formatDuration(durationMs: number): string {
-  const totalSeconds = Math.max(0, Math.floor(durationMs / 1000));
-
-  if (totalSeconds < 60) {
-    return `${totalSeconds}s`;
-  }
-
-  const minutes = Math.floor(totalSeconds / 60);
-  if (minutes < 60) {
-    const seconds = totalSeconds % 60;
-    return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
-  }
-
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) {
-    const remainingMinutes = minutes % 60;
-    return remainingMinutes > 0 ? `${hours}h ${remainingMinutes}m` : `${hours}h`;
-  }
-
-  const days = Math.floor(hours / 24);
-  const remainingHours = hours % 24;
-  return remainingHours > 0 ? `${days}d ${remainingHours}h` : `${days}d`;
-}
-
-function formatTimestampWithRelative(timestampMs: number | undefined, referenceMs: number): string {
-  if (!timestampMs) {
-    return "(unknown)";
-  }
-
-  const iso = new Date(timestampMs).toISOString();
-  const diffMs = timestampMs - referenceMs;
-
-  if (Math.abs(diffMs) < 5_000) {
-    return `${iso} (now)`;
-  }
-
-  const relative =
-    diffMs > 0 ? `in ${formatDuration(diffMs)}` : `${formatDuration(-diffMs)} ago`;
-  return `${iso} (${relative})`;
-}
-
-function formatRelativeShort(timestampMs: number | undefined, referenceMs: number): string {
-  if (!timestampMs) {
-    return "none";
-  }
-
-  const diffMs = timestampMs - referenceMs;
-  if (diffMs <= 0) {
-    return `${formatDuration(-diffMs)} ago`;
-  }
-
-  return `in ${formatDuration(diffMs)}`;
-}
-
-function formatExpiryShort(timestampMs: number | undefined, referenceMs: number): string {
-  if (!timestampMs) {
-    return "unknown";
-  }
-
-  const diffMs = timestampMs - referenceMs;
-
-  if (diffMs <= 0) {
-    return "expired";
-  }
-
-  return `in ${formatDuration(diffMs)}`;
-}
-
-function formatCooldownShort(timestampMs: number | undefined, referenceMs: number): string {
-  if (!timestampMs || timestampMs <= referenceMs) {
-    return "none";
-  }
-
-  return `in ${formatDuration(timestampMs - referenceMs)}`;
-}
-
-function formatCooldown(cooldownUntilMs: number | undefined, referenceMs: number): string {
-  if (!cooldownUntilMs) {
-    return "none";
-  }
-
-  if (cooldownUntilMs <= referenceMs) {
-    const iso = new Date(cooldownUntilMs).toISOString();
-    return `${iso} (elapsed)`;
-  }
-
-  return formatTimestampWithRelative(cooldownUntilMs, referenceMs);
 }
 
 function buildGatewayOverrides(options: GatewayStartOptions): Partial<GatewayConfig> {

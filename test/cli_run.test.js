@@ -1,9 +1,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { tempDir, runCli } = require('./helpers');
+const { once } = require('node:events');
+const { spawn } = require('node:child_process');
+const { cliPath, tempDir, runCli } = require('./helpers');
 const { addAccount } = require('../dist/account_manager');
-const { getAccountStatus } = require('../dist/account_status_store');
+const { getAccountStatus, updateAccountStatus } = require('../dist/account_status_store');
 const { MAX_CAPTURED_CHARS, MAX_CAPTURED_LINES } = require('../dist/constants');
 const { OutputCapture } = require('../dist/output_capture');
 
@@ -76,3 +78,57 @@ test('invalid run options are rejected before starting a child', (t) => {
   }
   assert.equal(getAccountStatus(dir, 'alpha').lastAttemptAtMs, undefined);
 });
+
+test('blank selections and a gateway URL without --gateway never start the child', (t) => {
+  const dir = fixture(t);
+  for (const options of [['--account', ''], ['--gateway-url', 'http://localhost:5000']]) {
+    const result = run(dir, 'console.log("unexpected")', options);
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.stdout, '');
+  }
+  assert.equal(runCli(dir, ['--data-dir', '  ', 'current']).status, 1);
+  assert.equal(getAccountStatus(dir, 'alpha').lastAttemptAtMs, undefined);
+});
+
+test('quoted errors in normal output cannot trigger a replay', (t) => {
+  const dir = fixture(t);
+  const result = run(dir, 'console.log("example: usage_limit_reached"); process.exitCode = 3');
+  assert.equal(result.status, 3);
+  assert.equal(result.stdout, 'example: usage_limit_reached\n');
+  assert.equal(getAccountStatus(dir, 'beta').lastAttemptAtMs, undefined);
+});
+
+test('gateway wrapper exits do not overwrite gateway health records', (t) => {
+  const dir = fixture(t);
+  const before = updateAccountStatus(dir, 'alpha', () => ({
+    cooldownUntilMs: Date.now() + 60000, consecutiveFailures: 2, lastError: 'fixture'
+  }));
+  for (const exitCode of [0, 4]) {
+    const result = run(dir, 'process.exitCode = ' + exitCode, ['--gateway']);
+    assert.equal(result.status, exitCode, result.stderr);
+    assert.deepEqual(getAccountStatus(dir, 'alpha'), before);
+  }
+});
+
+test('a signal to the wrapper reaches the child and never replays the command',
+  { skip: process.platform === 'win32', timeout: 10000 }, async (t) => {
+    const dir = fixture(t);
+    const script = [
+      'process.on("SIGTERM", () => { console.log("stopping"); process.exit(0); });',
+      'console.error("usage_limit_reached"); console.log("started");',
+      'setTimeout(() => process.exit(9), 4000);'
+    ].join('\n');
+    const proc = spawn(process.execPath, [cliPath, '--data-dir', dir, 'run',
+      '--codex', process.execPath, '--', '-e', script], {
+      env: { HOME: dir, PATH: process.env.PATH }, timeout: 7000
+    });
+    const closed = once(proc, 'close');
+    let output = '';
+    proc.stdout.on('data', (chunk) => { output += chunk; });
+    await Promise.race([once(proc.stdout, 'data'), closed]);
+    proc.kill('SIGTERM');
+    assert.deepEqual(await closed, [143, null]);
+    assert.equal(output, 'started\nstopping\n');
+    assert.equal(getAccountStatus(dir, 'alpha').consecutiveFailures, undefined);
+    assert.equal(getAccountStatus(dir, 'beta').lastAttemptAtMs, undefined);
+  });

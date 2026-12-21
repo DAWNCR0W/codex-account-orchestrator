@@ -1,7 +1,6 @@
-import fs from "fs";
 import path from "path";
 
-import { isAccountFile } from "./account_file";
+import { readAccountFile } from "./account_file";
 import { loadAccountStatusRegistry, type AccountStatus } from "./account_status_store";
 import { getAccountDir } from "./paths";
 import { AUTH_FILE_NAME } from "./constants";
@@ -35,24 +34,8 @@ function loadAuthInspection(accountDir: string): {
   accountId?: string;
   tokenDetails?: TokenDetails;
 } {
-  const authFilePath = path.join(accountDir, AUTH_FILE_NAME);
-
-  if (!fs.existsSync(authFilePath)) {
-    return { loggedIn: false };
-  }
-
-  let parsed: unknown;
-
-  try {
-    const raw = fs.readFileSync(authFilePath, "utf8");
-    parsed = JSON.parse(raw);
-  } catch {
-    return { loggedIn: false };
-  }
-
-  if (!isAccountFile(parsed)) {
-    return { loggedIn: false };
-  }
+  const parsed = readAccountFile(accountDir);
+  if (!parsed) return { loggedIn: false };
 
   const tokenDetails = deriveTokenDetails(parsed.tokens.access_token, parsed.tokens.id_token ?? undefined);
   const lastRefreshAtMs = parseLastRefresh(parsed.last_refresh);

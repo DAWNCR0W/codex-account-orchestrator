@@ -4,7 +4,8 @@ import path from "path";
 import { ACCOUNT_STATUS_FILE_NAME, REGISTRY_FILE_NAME } from "./constants";
 
 export function getBaseDir(dataDir?: string): string {
-  if (dataDir && dataDir.trim().length > 0) {
+  if (dataDir !== undefined) {
+    if (!dataDir.trim()) throw new Error("Data directory cannot be empty.");
     return path.resolve(dataDir);
   }
 

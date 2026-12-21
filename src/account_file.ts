@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+import { AUTH_FILE_NAME } from "./constants";
 import { isRecord } from "./local_files";
 
 export interface AccountFile {
@@ -21,4 +24,13 @@ export function isAccountFile(value: unknown): value is AccountFile {
     [tokens.refresh_token, tokens.id_token, tokens.account_id, value.last_refresh].every(
       (field) => field == null || typeof field === "string"
     );
+}
+
+export function readAccountFile(accountDir: string): AccountFile | undefined {
+  try {
+    const data: unknown = JSON.parse(fs.readFileSync(path.join(accountDir, AUTH_FILE_NAME), "utf8"));
+    return isAccountFile(data) ? data : undefined;
+  } catch {
+    return undefined;
+  }
 }

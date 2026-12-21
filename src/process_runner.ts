@@ -1,11 +1,10 @@
 import { spawn } from "child_process";
-import { constants } from "node:os";
+import { waitForChild, type ChildExit } from "./child_exit";
 
 import { OutputCapture } from "./output_capture";
 import { isQuotaError } from "./quota_detector";
 
-export interface RunResult {
-  exitCode: number;
+export interface RunResult extends ChildExit {
   quotaError: boolean;
 }
 
@@ -16,7 +15,6 @@ export async function runCodexOnce(
   captureOutput: boolean,
   envOverrides: Record<string, string | undefined> = {}
 ): Promise<RunResult> {
-  const stdout = new OutputCapture();
   const stderr = new OutputCapture();
   const env = {
     ...process.env,
@@ -30,7 +28,6 @@ export async function runCodexOnce(
   });
 
   if (captureOutput && child.stdout) {
-    child.stdout.on("data", (chunk) => stdout.addChunk(chunk));
     child.stdout.pipe(process.stdout, { end: false });
   }
 
@@ -39,19 +36,16 @@ export async function runCodexOnce(
     child.stderr.pipe(process.stderr, { end: false });
   }
 
-  return new Promise<RunResult>((resolve) => {
-    child.once("close", (code, signal) => {
-      const exitCode = code ?? (signal ? 128 + constants.signals[signal] : 1);
-      resolve({
-        exitCode,
-        quotaError: captureOutput && exitCode !== 0 && !signal &&
-          (isQuotaError(stderr.getText()) || isQuotaError(stdout.getText()))
-      });
-    });
-
-    child.on("error", (error) => {
-      process.stderr.write(`Failed to start codex: ${error.message}\n`);
-      resolve({ exitCode: 1, quotaError: false });
-    });
-  });
+  try {
+    const result = await waitForChild(child);
+    return {
+      ...result,
+      // Standard output can contain generated prose, code and quoted error examples.
+      quotaError: captureOutput && result.exitCode !== 0 && !result.interrupted &&
+        isQuotaError(stderr.getText())
+    };
+  } catch (error) {
+    process.stderr.write(`Failed to start codex: ${(error as Error).message}\n`);
+    return { exitCode: 1, interrupted: false, quotaError: false };
+  }
 }

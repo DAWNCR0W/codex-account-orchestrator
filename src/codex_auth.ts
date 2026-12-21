@@ -1,30 +1,17 @@
 import { spawn } from "child_process";
-
-interface CodexCommandResult {
-  exitCode: number;
-}
+import { waitForChild, type ChildExit } from "./child_exit";
 
 function runCodexCommand(
   codexBin: string,
   args: string[],
   accountDir: string,
   stdio: "inherit" | "ignore"
-): Promise<CodexCommandResult> {
-  return new Promise((resolve) => {
-    const child = spawn(codexBin, args, {
-      env: { ...process.env, CODEX_HOME: accountDir },
-      stdio
-    });
-
-    child.on("close", (code) => {
-      resolve({ exitCode: code ?? 1 });
-    });
-
-    child.on("error", (error) => {
-      process.stderr.write(`Failed to start codex: ${error.message}\n`);
-      resolve({ exitCode: 1 });
-    });
+): Promise<ChildExit> {
+  const child = spawn(codexBin, args, {
+    env: { ...process.env, CODEX_HOME: accountDir },
+    stdio
   });
+  return waitForChild(child);
 }
 
 export async function isCodexLoggedIn(
@@ -32,6 +19,10 @@ export async function isCodexLoggedIn(
   accountDir: string
 ): Promise<boolean> {
   const result = await runCodexCommand(codexBin, ["login", "status"], accountDir, "ignore");
+  if (result.interrupted) {
+    process.exitCode = result.exitCode;
+    throw new Error("Login status check interrupted.");
+  }
   return result.exitCode === 0;
 }
 

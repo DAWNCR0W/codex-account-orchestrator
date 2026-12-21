@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { Command, InvalidArgumentError } from "commander";
+import { Command, InvalidArgumentError, Option } from "commander";
 import { integerInRange } from "./cli_values";
 import { registerStatusCommands } from "./status_command";
 import { registerGatewayCommands } from "./gateway/commands";
@@ -9,13 +9,12 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { createInterface } from "readline/promises";
-import { isAccountFile } from "./account_file";
+import { isAccountFile, readAccountFile } from "./account_file";
 import { writeJsonFile } from "./local_files";
 import {
   addAccount,
   ensureAccountConfig,
   ensureAccountDir,
-  ensureBaseDir,
   getAccountOrder,
   removeAccount,
   setDefaultAccount,
@@ -66,7 +65,7 @@ program
   .description("Register a new account and create its config")
   .option("--codex <path>", "Path to the codex binary", "codex")
   .option("--no-login", "Skip OAuth login")
-  .option("--device-auth", "Use device auth flow")
+  .addOption(new Option("--device-auth", "Use device auth flow").conflicts("login"))
   .action(async (name: string, options: AddOptions) => {
     const baseDir = getBaseDir(program.opts().dataDir);
     const registry = addAccount(baseDir, name);
@@ -76,7 +75,6 @@ program
     process.stdout.write(`Added account: ${normalizedName}\n`);
     process.stdout.write(`Account directory: ${accountDir}\n`);
     process.stdout.write(`Default account: ${registry.default_account ?? "(none)"}\n`);
-    process.stdout.write("Run `cao run` to start with fallback.\n");
 
     if (!options.login) {
       return;
@@ -84,26 +82,20 @@ program
 
     const alreadyLoggedIn = await isCodexLoggedIn(options.codex, accountDir);
 
-    if (alreadyLoggedIn) {
-      process.stdout.write("OAuth already configured for this account.\n");
-      return;
+    if (!alreadyLoggedIn) {
+      process.stdout.write("Starting OAuth login...\n");
+      const exitCode = await runCodexLogin(options.codex, accountDir, options.deviceAuth);
+      if (exitCode !== 0) {
+        process.stderr.write("OAuth login failed.\n");
+        process.exitCode = exitCode;
+        return;
+      }
     }
 
-    process.stdout.write("Starting OAuth login...\n");
-    const exitCode = await runCodexLogin(options.codex, accountDir, options.deviceAuth);
-
-    if (exitCode !== 0) {
-      process.stderr.write("OAuth login failed.\n");
-      process.exitCode = exitCode;
-      return;
+    if (!readAccountFile(accountDir)) {
+      throw new Error("Codex reported success but auth.json is missing or invalid. Check the Codex auth store.");
     }
-
-    const authPath = getAuthFilePath(accountDir);
-    if (!fs.existsSync(authPath)) {
-      process.stderr.write(
-        "Warning: OAuth login completed but auth.json was not found. Check your Codex auth store.\n"
-      );
-    }
+    process.stdout.write(alreadyLoggedIn ? "OAuth already configured for this account.\n" : "Login complete.\n");
   });
 
 program
@@ -111,7 +103,6 @@ program
   .description("List registered accounts")
   .action(() => {
     const baseDir = getBaseDir(program.opts().dataDir);
-    ensureBaseDir(baseDir);
     const inspections = inspectAccounts(baseDir);
 
     if (inspections.length === 0) {
@@ -128,8 +119,6 @@ program
   .description("Switch the default account (interactive if omitted)")
   .action(async (name?: string) => {
     const baseDir = getBaseDir(program.opts().dataDir);
-    ensureBaseDir(baseDir);
-
     const inspections = inspectAccounts(baseDir);
     if (inspections.length === 0) {
       throw new Error("No accounts registered. Use `cao add <name>` first.");
@@ -151,7 +140,6 @@ program
   .description("Show the current default account")
   .action(() => {
     const baseDir = getBaseDir(program.opts().dataDir);
-    ensureBaseDir(baseDir);
     const registry = loadRegistry(baseDir);
 
     if (!registry.default_account) {
@@ -179,8 +167,7 @@ importCommand
   .option("--default <name>", "Set this account as the default after import")
   .action((options: ImportCodexAuthOptions) => {
     const baseDir = getBaseDir(program.opts().dataDir);
-    ensureBaseDir(baseDir);
-
+    if (!options.source.trim()) throw new Error("Source directory cannot be empty.");
     const sourceDir = path.resolve(options.source);
 
     if (!fs.existsSync(sourceDir)) {
@@ -324,7 +311,9 @@ program
   .argument("[args...]", "Codex arguments (use -- before flags)")
   .action(async (args: string[], options: RunOptions) => {
     const baseDir = getBaseDir(program.opts().dataDir);
-    ensureBaseDir(baseDir);
+    if (options.gatewayUrl && !options.gateway) {
+      throw new Error("--gateway-url requires --gateway.");
+    }
 
     const registry = loadRegistry(baseDir);
     const orderedAccounts = getAccountOrder(registry);
@@ -350,11 +339,11 @@ program
 program.parseAsync(process.argv).catch((error: unknown) => {
   const message = error instanceof Error ? error.message : "Unexpected failure.";
   process.stderr.write(`Error: ${message}\n`);
-  process.exitCode = 1;
+  process.exitCode ||= 1;
 });
 
 function resolveAccounts(ordered: string[], requested?: string): string[] {
-  if (!requested) {
+  if (requested === undefined) {
     return ordered;
   }
 
@@ -487,10 +476,13 @@ async function runWithFallback(
       ensureAccountConfig(accountDir);
       const attemptAtMs = Date.now();
 
-      updateAccountStatus(baseDir, name, (previous) => ({
-        ...previous,
-        lastAttemptAtMs: attemptAtMs
-      }));
+      // In gateway mode, only the gateway knows which account handled a request.
+      if (!options.gateway) {
+        updateAccountStatus(baseDir, name, (previous) => ({
+          ...previous,
+          lastAttemptAtMs: attemptAtMs
+        }));
+      }
 
       process.stderr.write(`Using account: ${name}\n`);
 
@@ -502,6 +494,10 @@ async function runWithFallback(
         gatewayUrl ? { OPENAI_BASE_URL: gatewayUrl } : {}
       );
       lastExitCode = result.exitCode;
+      if (options.gateway || result.interrupted) {
+        process.exitCode = result.exitCode;
+        return;
+      }
 
       if (result.exitCode === 0) {
         updateAccountStatus(baseDir, name, (previous) => ({

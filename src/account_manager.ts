@@ -21,12 +21,6 @@ export function validateAccountName(name: string): string {
   return trimmed;
 }
 
-export function ensureBaseDir(baseDir: string): void {
-  if (!fs.existsSync(baseDir)) {
-    fs.mkdirSync(baseDir, { recursive: true, mode: 0o700 });
-  }
-}
-
 export function ensureAccountDir(baseDir: string, accountName: string): string {
   const accountDir = getAccountDir(baseDir, accountName);
 
